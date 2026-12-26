@@ -11,11 +11,11 @@ variable "PLATFORM" {
 }
 
 variable "VLLM_PIP_SPEC" {
-  default = "vllm"
+  default = "vllm==0.34.0"
 }
 
 variable "VLLM_OMNI_PIP_SPEC" {
-  default = "vllm-omni"
+  default = "vllm-omni==0.34.0"
 }
 
 # Optional registry cache repository (e.g. ghcr.io/your-org/tensorplex-cache).

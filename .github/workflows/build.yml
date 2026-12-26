@@ -11,15 +11,15 @@ on:
         required: false
         default: ""
       vllm_pip_spec:
-        description: "Optional vLLM pip spec override (e.g. vllm==x.y.z)"
+        description: "vLLM pip spec (must match vLLM-Omni major/minor version)"
         type: string
         required: false
-        default: "vllm"
+        default: "vllm==0.34.0"
       vllm_omni_pip_spec:
-        description: "Optional vLLM-Omni pip spec override (e.g. vllm-omni==x.y.z)"
+        description: "vLLM-Omni pip spec (must match vLLM major/minor version)"
         type: string
         required: false
-        default: "vllm-omni"
+        default: "vllm-omni==0.34.0"
       push:
         description: "Push image to GHCR"
         type: boolean
@@ -55,8 +55,8 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-          VLLM_PIP_SPEC: ${{ inputs.vllm_pip_spec || 'vllm' }}
-          VLLM_OMNI_PIP_SPEC: ${{ inputs.vllm_omni_pip_spec || 'vllm-omni' }}
+          VLLM_PIP_SPEC: ${{ inputs.vllm_pip_spec || 'vllm==0.34.0' }}
+          VLLM_OMNI_PIP_SPEC: ${{ inputs.vllm_omni_pip_spec || 'vllm-omni==0.34.0' }}
           DO_PUSH: ${{ github.event_name == 'push' || inputs.push == true }}
         run: |
           REGISTRY="ghcr.io/$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]')"

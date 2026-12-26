@@ -40,7 +40,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     OUTPUT_DIR=/data/outputs \
     HF_HOME=/data/cache/huggingface \
     HF_HUB_CACHE=/data/cache/huggingface/hub \
-    HF_HUB_ENABLE_HF_TRANSFER=1 \
+    HF_XET_HIGH_PERFORMANCE=1 \
     TORCH_HOME=/data/cache/torch \
     TRITON_CACHE_DIR=/data/cache/triton \
     XDG_CACHE_HOME=/data/cache \
@@ -78,12 +78,14 @@ RUN groupadd --gid ${APP_GID} tensorplex \
 WORKDIR /app
 
 # 1. Install heavy dependencies FIRST for maximum GHCR layer cache hits
+# Keep vLLM and vLLM-Omni major/minor versions aligned, and verify import at build time.
 COPY serving/core/requirements.txt /tmp/core-requirements.txt
-ARG VLLM_PIP_SPEC="vllm"
-ARG VLLM_OMNI_PIP_SPEC="vllm-omni"
+ARG VLLM_PIP_SPEC="vllm==0.34.0"
+ARG VLLM_OMNI_PIP_SPEC="vllm-omni==0.34.0"
 RUN uv pip install -r /tmp/core-requirements.txt "${VLLM_PIP_SPEC}" "${VLLM_OMNI_PIP_SPEC}" \
     && rm -f /tmp/core-requirements.txt \
-    && test -x /opt/venv/bin/vllm
+    && test -x /opt/venv/bin/vllm \
+    && python -c "import vllm, vllm_omni; print('vllm:', vllm.__version__, 'vllm-omni:', vllm_omni.__version__)"
 
 # 2. Copy fast-changing app code & built WebUI AFTER heavy dependencies
 COPY --chown=tensorplex:tensorplex serving /app/serving

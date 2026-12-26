@@ -8,8 +8,8 @@ set -euo pipefail
 REGISTRY="ghcr.io/your-org/tensorplex"
 TAG="v0.1.0"
 PLATFORM="linux/amd64"
-VLLM_PIP_SPEC="${VLLM_PIP_SPEC:-vllm}"
-VLLM_OMNI_PIP_SPEC="${VLLM_OMNI_PIP_SPEC:-vllm-omni}"
+VLLM_PIP_SPEC="${VLLM_PIP_SPEC:-vllm==0.34.0}"
+VLLM_OMNI_PIP_SPEC="${VLLM_OMNI_PIP_SPEC:-vllm-omni==0.34.0}"
 CACHE_REF="${CACHE_REF:-}"
 PUSH=false
 
