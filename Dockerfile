@@ -54,6 +54,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 COPY --from=uv_bin /uv /uvx /usr/local/bin/
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        ninja-build \
         curl \
         ca-certificates \
         git \
