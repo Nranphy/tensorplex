@@ -4,7 +4,7 @@ import GalleryView from "./components/GalleryView.jsx";
 import Header from "./components/Header.jsx";
 import SettingsDrawer from "./components/SettingsDrawer.jsx";
 import StudioView from "./components/StudioView.jsx";
-import { fetchHealth } from "./lib/api.js";
+import { fetchHealth, setUnauthorizedHandler, verifyToken } from "./lib/api.js";
 
 const SESSION_KEY = "tensorplex_webui_session_v1";
 
@@ -35,7 +35,8 @@ function loadInitialSession() {
 
 export default function App() {
   const [session, setSession] = useState(loadInitialSession);
-  const [authenticated, setAuthenticated] = useState(() => Boolean(loadInitialSession().token));
+  const [authenticated, setAuthenticated] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(() => Boolean(loadInitialSession().token));
   const [activeTab, setActiveTab] = useState("studio");
   const [showSettings, setShowSettings] = useState(false);
   const [health, setHealth] = useState(null);
@@ -111,16 +112,56 @@ export default function App() {
     }
   }
 
-  function handleLogout() {
+  const handleLogout = useCallback(() => {
     sessionStorage.removeItem(SESSION_KEY);
-    setSession({
-      apiBaseUrl: session.apiBaseUrl,
+    setSession((prev) => ({
+      apiBaseUrl: prev.apiBaseUrl,
       token: "",
       cryptoKeyB64: "",
       cryptoPrevKeys: "",
-    });
+    }));
     setAuthenticated(false);
     setShowSettings(false);
+  }, []);
+
+  // Re-verify persisted session token on startup so forged/expired tokens cannot bypass AuthGate
+  useEffect(() => {
+    let active = true;
+    const initial = loadInitialSession();
+    if (!initial.token) {
+      setCheckingAuth(false);
+      return undefined;
+    }
+    verifyToken(initial.apiBaseUrl, initial.token)
+      .then(() => {
+        if (active) setAuthenticated(true);
+      })
+      .catch(() => {
+        if (active) handleLogout();
+      })
+      .finally(() => {
+        if (active) setCheckingAuth(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [handleLogout]);
+
+  // Automatically clear session and return to AuthGate on any 401/403 API response
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      handleLogout();
+      setToast("Token 已失效，请重新验证");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [handleLogout]);
+
+  if (checkingAuth) {
+    return (
+      <div className="auth-page">
+        <div className="muted">验证会话中...</div>
+      </div>
+    );
   }
 
   if (!authenticated) {

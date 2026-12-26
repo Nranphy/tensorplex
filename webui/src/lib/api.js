@@ -1,5 +1,17 @@
 import { decryptJson, decryptTpx1Buffer, isEncryptedEnvelope } from "./crypto.js";
 
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = typeof fn === "function" ? fn : null;
+}
+
+function handleUnauthorizedIfNeeded(status) {
+  if (status === 401 || status === 403) {
+    unauthorizedHandler?.();
+  }
+}
+
 export function resolveBaseUrl(apiBaseUrl) {
   const cleaned = (apiBaseUrl || "").trim().replace(/\/+$/, "");
   if (cleaned) return cleaned;
@@ -52,6 +64,7 @@ export async function apiJson(config, path, options = {}) {
     throw new Error(`HTTP ${resp.status}`);
   }
   if (!resp.ok) {
+    handleUnauthorizedIfNeeded(resp.status);
     throw new Error(data?.error?.message || data?.detail || `HTTP ${resp.status}`);
   }
   if (isEncryptedEnvelope(data)) {
@@ -75,7 +88,10 @@ export async function fetchArtifactBlob(config, artifact) {
   )}${query}`;
 
   const resp = await fetch(url, { headers: buildHeaders(config.token) });
-  if (!resp.ok) throw new Error(`拉取文件失败 (HTTP ${resp.status})`);
+  if (!resp.ok) {
+    handleUnauthorizedIfNeeded(resp.status);
+    throw new Error(`拉取文件失败 (HTTP ${resp.status})`);
+  }
 
   const buf = await resp.arrayBuffer();
   const encryptedFlag =
