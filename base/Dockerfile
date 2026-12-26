@@ -1,18 +1,11 @@
 # Base runtime image for all Tensorplex inference engines.
-# Pinned CUDA/cuDNN + uv-managed Python 3.11 venv, non-root user, unified cache layout.
+# Contains ONLY stable OS / CUDA / uv / Python 3.11 / core dependencies so
+# downstream engine layers (vLLM / vLLM-Omni) stay 100% cached when app code changes.
 # Weights are NEVER baked into this image.
 
 ARG CUDA_IMAGE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 ARG UV_VERSION=0.5.14
-ARG NODE_IMAGE=node:22-alpine
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv_bin
-FROM ${NODE_IMAGE} AS webui_builder
-WORKDIR /webui
-RUN corepack enable && corepack prepare pnpm@10 --activate
-COPY webui/package.json webui/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-COPY webui ./
-RUN pnpm run build
 FROM ${CUDA_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/your-org/tensorplex"
@@ -47,7 +40,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Copy pinned uv binaries
 COPY --from=uv_bin /uv /uvx /usr/local/bin/
 
-# Minimal OS dependencies (no apt python3-pip/distutils needed thanks to uv)
+# Minimal OS dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         ca-certificates \
@@ -75,12 +68,6 @@ WORKDIR /app
 # Install pinned core serving dependencies into /opt/venv
 COPY serving/core/requirements.txt /tmp/core-requirements.txt
 RUN uv pip install -r /tmp/core-requirements.txt && rm -f /tmp/core-requirements.txt
-
-# Copy unified serving layer & built WebUI static assets
-COPY --chown=tensorplex:tensorplex serving /app/serving
-COPY --from=webui_builder --chown=tensorplex:tensorplex /webui/dist /app/webui/dist
-COPY --chown=tensorplex:tensorplex scripts/download_model.py /app/scripts/download_model.py
-COPY --chown=tensorplex:tensorplex scripts/check_env.py /app/scripts/check_env.py
 
 USER tensorplex
 

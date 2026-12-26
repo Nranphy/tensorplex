@@ -1,16 +1,23 @@
 # vLLM engine runner strictly bound to 127.0.0.1.
+# Heavy dependency install comes BEFORE app code COPY to maximize Docker layer cache hits.
 # Model weights are NEVER baked into this image.
 
-ARG BASE_IMAGE=ghcr.io/your-org/tensorplex-base:v0.1.0
+ARG BASE_IMAGE=base
+ARG WEBUI_IMAGE=webui
+FROM ${WEBUI_IMAGE} AS webui_assets
 FROM ${BASE_IMAGE}
 
 USER root
 
 # Pin vLLM version for reproducible builds (override via --build-arg VLLM_VERSION=...)
 ARG VLLM_VERSION=0.6.6.post1
-
 RUN uv pip install "vllm==${VLLM_VERSION}"
 
+# Copy fast-changing app code & built WebUI AFTER heavy dependencies
+COPY --chown=tensorplex:tensorplex serving /app/serving
+COPY --from=webui_assets --chown=tensorplex:tensorplex /dist /app/webui/dist
+COPY --chown=tensorplex:tensorplex scripts/download_model.py /app/scripts/download_model.py
+COPY --chown=tensorplex:tensorplex scripts/check_env.py /app/scripts/check_env.py
 COPY --chown=tensorplex:tensorplex engines/__init__.py /app/engines/__init__.py
 COPY --chown=tensorplex:tensorplex engines/vllm /app/engines/vllm
 
