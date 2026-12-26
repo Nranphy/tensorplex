@@ -44,20 +44,35 @@ def _error_response(err: ServingError, task_id: str | None = None) -> JSONRespon
     return JSONResponse(status_code=err.status_code, content=body)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+async def _read_json_object(request: Request) -> dict[str, Any]:
+    """Parse request body as a JSON object or raise canonical ERR_INVALID_PAYLOAD."""
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise ServingError(ErrorCode.INVALID_PAYLOAD, "Malformed JSON request body.") from exc
+    if not isinstance(body, dict):
+        raise ServingError(ErrorCode.INVALID_PAYLOAD, "Request body must be a JSON object.")
+    return body
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    runner: EngineRunner | None = None,
+) -> FastAPI:
     cfg = settings or get_settings()
     cipher = PayloadCipher.from_settings(cfg)
     artifacts = ArtifactStore(cfg, cipher)
-    runner: EngineRunner = load_engine_runner(cfg)
-    runner.attach_artifact_store(artifacts)
-    jobs = JobManager(cfg, runner)
+    active_runner: EngineRunner = runner or load_engine_runner(cfg)
+    active_runner.attach_artifact_store(artifacts)
+    jobs = JobManager(cfg, active_runner)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = cfg
         app.state.cipher = cipher
         app.state.artifacts = artifacts
-        app.state.runner = runner
+        app.state.runner = active_runner
         app.state.jobs = jobs
         app.state.ready = False
         app.state.startup_error = None
@@ -70,8 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def _bootstrap_engine() -> None:
             try:
                 resolved = await asyncio.to_thread(ensure_model, cfg)
-                runner.set_model_path(resolved)
-                await runner.start()
+                active_runner.set_model_path(resolved)
+                await active_runner.start()
                 app.state.ready = True
                 log_ops(
                     logger,
@@ -115,7 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     pass
             await artifacts.stop_cleanup_loop()
             await jobs.drain(cfg.shutdown_grace_seconds)
-            await runner.shutdown(grace_seconds=cfg.shutdown_grace_seconds)
+            await active_runner.shutdown(grace_seconds=cfg.shutdown_grace_seconds)
             log_ops(logger, logging.INFO, "Inference server stopped")
 
     app = FastAPI(
@@ -165,7 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     async def health() -> dict[str, Any]:
         gpu_count, _, total_vram_gb, free_vram_gb = query_gpu_info()
-        engine_health = await runner.health()
+        engine_health = await active_runner.health()
         startup_error = getattr(app.state, "startup_error", None)
         status = (
             "error"
@@ -190,7 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/ready")
     async def ready() -> JSONResponse:
-        engine_health = await runner.health()
+        engine_health = await active_runner.health()
         is_ready = bool(getattr(app.state, "ready", False) and engine_health.get("ready"))
         status_code = 200 if is_ready else 503
         return JSONResponse(status_code=status_code, content={"ready": is_ready, "engine": cfg.engine_type})
@@ -210,9 +225,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/infer", dependencies=[Depends(require_auth)])
     async def infer(request: Request) -> JSONResponse:
-        body = await request.json()
+        body = await _read_json_object(request)
         encrypted_mode = False
-        if isinstance(body, dict) and "ciphertext" in body and "nonce" in body and "kid" in body:
+        if "ciphertext" in body and "nonce" in body and "kid" in body:
             envelope = EncryptedEnvelope(**body)
             decrypted = cipher.decrypt_dict(envelope)
             req = InferenceRequest(**decrypted)
@@ -253,9 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         task_id = uuid4().hex
         start = time.monotonic()
-        payload = await request.json()
-        if not isinstance(payload, dict):
-            raise ServingError(ErrorCode.INVALID_PAYLOAD, "Request body must be a JSON object.")
+        payload = await _read_json_object(request)
         payload.setdefault("model", cfg.model_id)
         try:
             output, _ = await jobs.run_sync(
@@ -287,9 +300,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "Send an AES-256-GCM envelope to POST /v1/infer with task_type='completion'.",
             )
         task_id = uuid4().hex
-        payload = await request.json()
-        if not isinstance(payload, dict):
-            raise ServingError(ErrorCode.INVALID_PAYLOAD, "Request body must be a JSON object.")
+        payload = await _read_json_object(request)
         payload.setdefault("model", cfg.model_id)
         output, _ = await jobs.run_sync(
             task_id=task_id,
@@ -300,9 +311,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/jobs", status_code=202, dependencies=[Depends(require_auth)])
     async def create_job(request: Request) -> JSONResponse:
-        body = await request.json()
+        body = await _read_json_object(request)
         encrypted_mode = False
-        if isinstance(body, dict) and "ciphertext" in body and "nonce" in body and "kid" in body:
+        if "ciphertext" in body and "nonce" in body and "kid" in body:
             envelope = EncryptedEnvelope(**body)
             decrypted = cipher.decrypt_dict(envelope)
             req = JobCreateRequest(**decrypted)

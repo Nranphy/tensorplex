@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -64,11 +61,6 @@ class VLLMRunner(EngineRunner):
 
     async def start(self) -> None:
         cmd = self._build_command()
-        env = os.environ.copy()
-        env["HF_HOME"] = self.settings.hf_home
-        if not self.settings.is_placeholder_secret(self.settings.hf_token):
-            env["HF_TOKEN"] = self.settings.hf_token
-
         log_ops(
             logger,
             logging.INFO,
@@ -78,43 +70,11 @@ class VLLMRunner(EngineRunner):
             engine_host=self.settings.engine_host,
             engine_port=self.settings.engine_port,
         )
-        self.process = subprocess.Popen(cmd, env=env, text=True)
-        await self._wait_until_ready()
-
-    async def _wait_until_ready(self) -> None:
-        deadline = time.monotonic() + self.settings.engine_startup_timeout_seconds
-        url = f"{self.settings.engine_base_url}/health"
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            while time.monotonic() < deadline:
-                if self.process is not None and self.process.poll() is not None:
-                    raise ServingError(
-                        ErrorCode.ENGINE_CRASH,
-                        f"vLLM subprocess exited prematurely with code {self.process.returncode}.",
-                    )
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        log_ops(logger, logging.INFO, "vLLM engine ready", engine=self.name)
-                        return
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(self.settings.engine_health_interval_seconds)
-
-        self.terminate_subprocess(grace_seconds=10)
-        raise ServingError(
-            ErrorCode.TIMEOUT,
-            f"vLLM engine failed to become ready within {self.settings.engine_startup_timeout_seconds}s.",
-        )
+        self.process = subprocess.Popen(cmd, env=self.build_subprocess_env(), text=True)
+        await self.wait_until_http_ready("/health")
 
     async def health(self) -> dict[str, Any]:
-        if self.process is None or self.process.poll() is not None:
-            return {"ready": False, "engine": self.name, "reason": "process_not_running"}
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{self.settings.engine_base_url}/health")
-                return {"ready": resp.status_code == 200, "engine": self.name}
-        except httpx.HTTPError:
-            return {"ready": False, "engine": self.name}
+        return await self.probe_http_health("/health")
 
     async def infer(
         self,
@@ -123,13 +83,8 @@ class VLLMRunner(EngineRunner):
         payload: dict[str, Any],
         timeout_seconds: int,
     ) -> dict[str, Any]:
-        if self.process is None or self.process.poll() is not None:
-            raise ServingError(ErrorCode.ENGINE_CRASH, "vLLM engine process is not running.")
-
-        if task_type == "completion":
-            endpoint = "/v1/completions"
-        else:
-            endpoint = "/v1/chat/completions"
+        self.assert_running()
+        endpoint = "/v1/completions" if task_type == "completion" else "/v1/chat/completions"
 
         body = dict(payload)
         body.setdefault("model", self.settings.model_id)
@@ -143,15 +98,7 @@ class VLLMRunner(EngineRunner):
         except httpx.HTTPError as exc:
             raise ServingError(ErrorCode.ENGINE_CRASH, "Failed to reach local vLLM server.", retryable=True) from exc
 
-        if resp.status_code >= 400:
-            lowered = resp.text.lower()
-            if "out of memory" in lowered or "oom" in lowered:
-                raise ServingError(ErrorCode.OOM, "vLLM reported out-of-memory error.")
-            raise ServingError(
-                ErrorCode.INVALID_PAYLOAD if resp.status_code < 500 else ErrorCode.ENGINE_CRASH,
-                f"vLLM returned HTTP {resp.status_code}.",
-                status_code=resp.status_code,
-            )
+        self.raise_for_engine_http_error(resp)
         return resp.json()
 
     async def shutdown(self, grace_seconds: int = 30) -> None:
