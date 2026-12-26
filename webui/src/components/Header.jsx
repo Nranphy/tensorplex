@@ -3,6 +3,7 @@ import React from "react";
 export default function Header({
   activeTab,
   onTabChange,
+  studioBusy,
   health,
   e2eEnabled,
   traceCount,
@@ -55,6 +56,7 @@ export default function Header({
           onClick={() => onTabChange("studio")}
         >
           生成
+          {studioBusy && <span className="tab-busy-dot" aria-label="任务进行中" />}
         </button>
         <button
           type="button"

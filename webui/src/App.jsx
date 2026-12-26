@@ -39,6 +39,7 @@ export default function App() {
   const [session, setSession] = useState(loadInitialSession);
   const [authenticated, setAuthenticated] = useState(() => Boolean(loadInitialSession().token));
   const [activeTab, setActiveTab] = useState("studio");
+  const [studioBusy, setStudioBusy] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [traces, setTraces] = useState([]);
@@ -136,6 +137,7 @@ export default function App() {
       cryptoPrevKeys: "",
     });
     setAuthenticated(false);
+    setStudioBusy(false);
     setShowSettings(false);
     setShowInspector(false);
   }
@@ -157,6 +159,7 @@ export default function App() {
       <Header
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        studioBusy={studioBusy}
         health={health}
         e2eEnabled={config.encryptionRequired}
         traceCount={traces.length}
@@ -198,14 +201,16 @@ export default function App() {
       )}
 
       <main className="main-container">
-        {activeTab === "studio" ? (
+        <div className={activeTab === "studio" ? "" : "tab-panel-hidden"}>
           <StudioView
             config={config}
             health={health}
+            onBusyChange={setStudioBusy}
             onOpenSettings={() => setShowSettings(true)}
             onToast={showToast}
           />
-        ) : (
+        </div>
+        {activeTab === "gallery" && (
           <GalleryView config={config} onToast={showToast} />
         )}
       </main>

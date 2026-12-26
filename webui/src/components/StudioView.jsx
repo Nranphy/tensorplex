@@ -54,7 +54,13 @@ function sendBrowserNotification(title, body, tag) {
   }
 }
 
-export default function StudioView({ config, health, onOpenSettings, onToast }) {
+export default function StudioView({
+  config,
+  health,
+  onBusyChange,
+  onOpenSettings,
+  onToast,
+}) {
   const backendEngine = health?.engine || "vllm-omni";
   const backendModelId = health?.model_id || "";
   const serverPayloadEnc = Boolean(health?.payload_encryption_enabled);
@@ -126,6 +132,11 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
   const pollRef = useRef(null);
   const startedAtRef = useRef(0);
   const previewUrlRef = useRef(null);
+
+  const isBusy = submitting || jobStatus === "queued" || jobStatus === "running";
+  useEffect(() => {
+    onBusyChange?.(isBusy);
+  }, [isBusy, onBusyChange]);
 
   useEffect(() => {
     return () => {

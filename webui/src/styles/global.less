@@ -144,6 +144,9 @@ textarea {
 }
 
 .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
   background: transparent;
   color: @muted;
@@ -158,6 +161,18 @@ textarea {
     background: @accent;
     color: #fff;
   }
+}
+
+.tab-busy-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #fbbf24;
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.22);
+}
+
+.tab-panel-hidden {
+  display: none;
 }
 
 .topbar-right {
