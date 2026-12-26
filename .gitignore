@@ -1,0 +1,64 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*secret*
+!.env.example
+
+# Data, model weights, generated artifacts & runtime caches (never commit!)
+data/
+workspace/
+models/
+outputs/
+cache/
+hf_cache/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.enc
+*.meta.json
+*.mp4
+*.webm
+*.mov
+*.wav
+*.mp3
+*.flac
+*.m4a
+
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.uv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs, archives & OS
+*.log
+*.tar
+*.tar.gz
+tmp/
+.DS_Store
+Thumbs.db

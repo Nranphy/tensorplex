@@ -1,0 +1,100 @@
+name: Build Images
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Image target to build"
+        type: choice
+        required: true
+        default: "base"
+        options:
+          - base
+          - vllm
+          - vllm-omni
+      tag:
+        description: "Image tag (defaults to git ref name, e.g. v0.1.0)"
+        type: string
+        required: false
+        default: ""
+      base_tag:
+        description: "Base image tag for engine builds (defaults to tag)"
+        type: string
+        required: false
+        default: ""
+      extra_build_arg:
+        description: "Optional docker build-arg KEY=VAL (e.g. VLLM_OMNI_PIP_SPEC=vllm-omni==x.y.z)"
+        type: string
+        required: false
+        default: ""
+      push:
+        description: "Push image to GHCR"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space for GPU images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve image registry and flags
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BASE_TAG: ${{ inputs.base_tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          REGISTRY="ghcr.io/$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]')"
+          TAG="${INPUT_TAG:-${REF_NAME}}"
+          BASE_TAG="${INPUT_BASE_TAG:-${TAG}}"
+          echo "registry=${REGISTRY}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "base_image=${REGISTRY}-base:${BASE_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' || inputs.push == true
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build target image
+        env:
+          TARGET: ${{ inputs.target || 'base' }}
+          REGISTRY: ${{ steps.meta.outputs.registry }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BASE_IMAGE: ${{ steps.meta.outputs.base_image }}
+          EXTRA_BUILD_ARG: ${{ inputs.extra_build_arg }}
+          DO_PUSH: ${{ github.event_name == 'push' || inputs.push == true }}
+        run: |
+          ARGS=(
+            --target "${TARGET}"
+            --registry "${REGISTRY}"
+            --tag "${TAG}"
+          )
+          if [[ "${TARGET}" != "base" ]]; then
+            ARGS+=(--base-image "${BASE_IMAGE}")
+          fi
+          if [[ -n "${EXTRA_BUILD_ARG}" ]]; then
+            ARGS+=(--build-arg "${EXTRA_BUILD_ARG}")
+          fi
+          if [[ "${DO_PUSH}" == "true" ]]; then
+            ARGS+=(--push)
+          fi
+          bash scripts/build_and_push.sh "${ARGS[@]}"
