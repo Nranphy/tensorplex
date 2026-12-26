@@ -77,17 +77,19 @@ RUN groupadd --gid ${APP_GID} tensorplex \
 
 WORKDIR /app
 
-# 1. Install heavy dependencies FIRST for maximum GHCR layer cache hits
+# 1. Install heavy vLLM + vLLM-Omni layer FIRST (isolated from core-requirements.txt)
 # Keep vLLM and vLLM-Omni major/minor versions aligned, and verify import at build time.
-COPY serving/core/requirements.txt /tmp/core-requirements.txt
 ARG VLLM_PIP_SPEC="vllm==0.34.0"
 ARG VLLM_OMNI_PIP_SPEC="vllm-omni==0.34.0"
-RUN uv pip install -r /tmp/core-requirements.txt "${VLLM_PIP_SPEC}" "${VLLM_OMNI_PIP_SPEC}" \
-    && rm -f /tmp/core-requirements.txt \
+RUN uv pip install "${VLLM_PIP_SPEC}" "${VLLM_OMNI_PIP_SPEC}" \
     && test -x /opt/venv/bin/vllm \
     && python -c "import vllm, vllm_omni; print('vllm:', vllm.__version__, 'vllm-omni:', vllm_omni.__version__)"
 
-# 2. Copy fast-changing app code & built WebUI AFTER heavy dependencies
+# 2. Install lightweight serving dependencies in a separate layer so edits never invalidate vLLM cache
+COPY serving/core/requirements.txt /tmp/core-requirements.txt
+RUN uv pip install -r /tmp/core-requirements.txt && rm -f /tmp/core-requirements.txt
+
+# 3. Copy fast-changing app code & built WebUI LAST
 COPY --chown=tensorplex:tensorplex serving /app/serving
 COPY --chown=tensorplex:tensorplex engines /app/engines
 COPY --from=webui_builder --chown=tensorplex:tensorplex /webui/dist /app/webui/dist

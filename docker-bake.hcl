@@ -37,5 +37,5 @@ target "tensorplex" {
   }
   tags       = ["${REGISTRY}:${TAG}"]
   cache-from = CACHE_REF != "" ? ["type=registry,ref=${CACHE_REF}:buildcache"] : []
-  cache-to   = CACHE_REF != "" ? ["type=registry,ref=${CACHE_REF}:buildcache,mode=max"] : []
+  cache-to   = CACHE_REF != "" ? ["type=registry,ref=${CACHE_REF}:buildcache,mode=max,compression=zstd,oci-mediatypes=true"] : []
 }

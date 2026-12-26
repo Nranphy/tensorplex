@@ -29,9 +29,9 @@ done
 # Docker/GHCR requires lowercase repository names.
 REGISTRY="$(printf '%s' "${REGISTRY}" | tr '[:upper:]' '[:lower:]')"
 
-OUTPUT_FLAG=(--load)
+OUTPUT_ARGS=(--load)
 if [[ "${PUSH}" == "true" ]]; then
-  OUTPUT_FLAG=(--push)
+  OUTPUT_ARGS=(--set "tensorplex.output=type=registry,compression=zstd,oci-mediatypes=true")
   if [[ -z "${CACHE_REF}" ]]; then
     CACHE_REF="${REGISTRY}-cache"
   fi
@@ -46,5 +46,5 @@ VLLM_OMNI_PIP_SPEC="${VLLM_OMNI_PIP_SPEC}" \
 CACHE_REF="${CACHE_REF}" \
 docker buildx bake \
   -f docker-bake.hcl \
-  "${OUTPUT_FLAG[@]}" \
+  "${OUTPUT_ARGS[@]}" \
   default
