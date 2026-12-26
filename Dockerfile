@@ -101,6 +101,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
 
 EXPOSE 8000
 
-# tini forwards SIGTERM cleanly to Python entrypoint for graceful shutdown
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# tini (-s subreaper) forwards SIGTERM and reaps zombies even when cloud host wraps PID 1
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["python", "-m", "serving.entrypoint"]
