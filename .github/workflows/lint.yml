@@ -14,12 +14,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install ruff==0.8.4
-      - run: ruff check serving engines scripts
-      - run: python -m compileall -q serving engines scripts
+      - run: pip install ruff==0.8.4 pytest==8.3.4 -r serving/core/requirements.txt
+      - run: ruff check serving engines scripts tests
+      - run: python -m compileall -q serving engines scripts tests
+      - run: pytest -q tests
 
   lint-shell:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: bash -n scripts/build_and_push.sh scripts/smoke_test.sh
+
+  build-webui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: webui/pnpm-lock.yaml
+      - run: pnpm --dir webui install --frozen-lockfile
+      - run: pnpm --dir webui run build

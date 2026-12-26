@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # HTTP server
     host: str = "0.0.0.0"
     port: int = Field(default=8000, ge=1, le=65535)
+    # Optional comma-separated CORS origins (e.g. "http://localhost:3000" or "*")
+    cors_allow_origins: str = ""
+    # Serve built-in static web UI at /ui (and redirect / -> /ui/)
+    enable_web_ui: bool = True
     max_concurrency: int = Field(default=8, ge=1, le=1024)
     request_timeout_seconds: int = Field(default=300, ge=5, le=7200)
     shutdown_grace_seconds: int = Field(default=30, ge=1, le=300)

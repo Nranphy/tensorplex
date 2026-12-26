@@ -1,8 +1,14 @@
-# Ensure Unix line endings for scripts, Dockerfiles, and CI workflows on Windows
+# Ensure Unix line endings for scripts, Dockerfiles, source code, and CI workflows
 *.sh text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+*.json text eol=lf
 *.py text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.less text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
 *.md text eol=lf
 Dockerfile text eol=lf
 Makefile text eol=lf

@@ -4,7 +4,15 @@
 
 ARG CUDA_IMAGE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 ARG UV_VERSION=0.5.14
+ARG NODE_IMAGE=node:22-alpine
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv_bin
+FROM ${NODE_IMAGE} AS webui_builder
+WORKDIR /webui
+RUN corepack enable && corepack prepare pnpm@10 --activate
+COPY webui/package.json webui/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY webui ./
+RUN pnpm run build
 FROM ${CUDA_IMAGE}
 
 LABEL org.opencontainers.image.source="https://github.com/your-org/tensorplex"
@@ -68,8 +76,9 @@ WORKDIR /app
 COPY serving/core/requirements.txt /tmp/core-requirements.txt
 RUN uv pip install -r /tmp/core-requirements.txt && rm -f /tmp/core-requirements.txt
 
-# Copy unified serving layer
+# Copy unified serving layer & built WebUI static assets
 COPY --chown=tensorplex:tensorplex serving /app/serving
+COPY --from=webui_builder --chown=tensorplex:tensorplex /webui/dist /app/webui/dist
 COPY --chown=tensorplex:tensorplex scripts/download_model.py /app/scripts/download_model.py
 COPY --chown=tensorplex:tensorplex scripts/check_env.py /app/scripts/check_env.py
 

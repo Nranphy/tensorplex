@@ -6,7 +6,6 @@
 *.key
 *.crt
 *secret*
-!.env.example
 
 # Data, model weights, generated artifacts & runtime caches (never commit!)
 data/
@@ -47,6 +46,12 @@ htmlcov/
 *.egg-info/
 dist/
 build/
+
+# Node.js & WebUI (pnpm / Vite)
+node_modules/
+webui/node_modules/
+webui/dist/
+.pnpm-store/
 
 # Editors & IDEs
 .vscode/

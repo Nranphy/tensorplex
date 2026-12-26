@@ -47,7 +47,7 @@ docker run --gpus all -p 8000:8000 \
   -e API_KEY="your-strong-api-key" \
   ghcr.io/your-org/tensorplex-vllm:v0.1.0
 
-# 方式 B：挂载持久化卷（如 RunPod /workspace），直接加载本地权重
+# 方式 B：挂载持久化卷（例如 /workspace），直接加载本地权重
 docker run --gpus all -p 8000:8000 \
   -v /workspace:/workspace \
   -e ENGINE_TYPE=vllm-omni \
@@ -67,6 +67,19 @@ docker run --gpus all -p 8000:8000 \
 API_KEY="your-strong-api-key" bash scripts/smoke_test.sh http://127.0.0.1:8000
 ```
 
+### 3. 打开内置 WebUI（React + Less）
+
+容器启动后访问 `http(s)://<HOST>:8000/`（自动跳转到 `/ui/`），首次进入需输入 `API_KEY` 完成 Token 鉴权：
+- **生成**：支持视频 / 图片 / 音频参数配置、参考图上传、异步任务轮询与即时预览。
+- **成品库**：筛选、预览、下载与删除 `/v1/files` 产物。
+- **客户端端到端加解密**：在「密钥设置」开启 AES-256-GCM 并填入本地 32 字节 Base64 密钥后，请求加密与 `TPX1` 密文文件解密（`?decrypt=false`）均在浏览器本地完成，密钥不上传，云平台网关不可见。
+
+本地开发前端：
+```bash
+pnpm --dir webui install
+pnpm --dir webui run dev
+```
+
 ---
 
 ## 接口支持与调用对照
@@ -78,9 +91,9 @@ API_KEY="your-strong-api-key" bash scripts/smoke_test.sh http://127.0.0.1:8000
 | **纯文本对话** | `POST /v1/chat/completions`（兼容 OpenAI SDK，暂不支持 `stream: true`） | `POST /v1/infer`（`task_type: "chat"`） |
 | **纯文本补全** | `POST /v1/completions`（兼容 OpenAI SDK） | `POST /v1/infer`（`task_type: "completion"`） |
 | **短耗时图片 / 音频** | `POST /v1/infer` 或 `POST /v1/jobs`（`payload._endpoint` 指定引擎路由） | 同左（请求体直接发加密信封） |
-| **长耗时视频 / 音视频** | 1. `POST /v1/jobs`（`task_type: "omni"`，`_endpoint: "/v1/videos"`）<br>2. `GET /v1/jobs/{job_id}` 轮询状态<br>3. `GET /v1/files/{artifact_id}` 流式下载 | 1. `POST /v1/jobs` 发加密信封<br>2. `GET /v1/jobs/{job_id}` 自动返回加密信封<br>3. `GET /v1/files/{artifact_id}`（默认实时解密，`?decrypt=false` 取密文） |
+| **长耗时视频 / 音视频** | 1. `POST /v1/jobs`（`task_type: "omni"`，`_endpoint: "/v1/videos"`）<br>2. `GET /v1/jobs/{job_id}` 轮询状态<br>3. `GET /v1/files/{artifact_id}` 流式下载 | 1. `POST /v1/jobs` 发加密信封<br>2. `GET /v1/jobs/{job_id}` 自动返回加密信封<br>3. `GET /v1/files/{artifact_id}` 返回 `TPX1` 密文，客户端本地解密 |
 
-> 运维与文件管理端点：`GET /health`、`GET /ready`、`GET /v1/models`、`DELETE /v1/jobs/{job_id}`、`GET /v1/files`、`DELETE /v1/files/{artifact_id}`。开启 `OUTPUT_ENCRYPTION_ENABLED=true` 时，产物在磁盘上以 `TPX1` 密文保存，默认超过 `OUTPUT_RETENTION_SECONDS`（3600 秒）自动清理。
+> 运维与文件管理端点：`GET /health`、`GET /ready`、`GET /v1/models`、`DELETE /v1/jobs/{job_id}`、`GET /v1/files`、`DELETE /v1/files/{artifact_id}`。严格模式：开启 `PAYLOAD_ENCRYPTION_ENABLED=true` 时拒绝明文推理请求；开启 `OUTPUT_ENCRYPTION_ENABLED=true` 时仅输出 `TPX1` 密文供客户端本地解密，平台网关不可见明文。产物默认超过 `OUTPUT_RETENTION_SECONDS`（3600 秒）自动清理。
 
 ---
 

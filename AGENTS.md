@@ -33,7 +33,7 @@ tensorplex/
 │   └── _template/                  # 新增引擎扩展模板（SGLang / sd.cpp / TTS / ASR 等）
 ├── serving/
 │   ├── entrypoint.py               # 容器入口：校验配置并启动 FastAPI 服务
-│   ├── app.py                      # 常驻 FastAPI HTTP 服务
+│   ├── app.py                      # 常驻 FastAPI HTTP 服务（含 /ui 静态前端挂载与可选 CORS）
 │   └── core/                       # 平台无关核心层
 │       ├── config.py               # 环境变量配置与校验
 │       ├── schemas.py              # 统一请求、响应、异步任务与加密信封 Schema
@@ -46,6 +46,8 @@ tensorplex/
 │       ├── artifacts.py            # 二进制产物落盘、可选 TPX1 加密与 TTL 定时清理
 │       ├── jobs.py                 # 并发限流、异步任务管理、历史淘汰与优雅排空
 │       └── engine_base.py          # EngineRunner 抽象基类与动态加载
+├── webui/                          # React + Less + Vite 前端（pnpm 管理，Token 鉴权、生成、成品库、Web Crypto 客户端加解密）
+├── tests/                          # 无 GPU 依赖的核心单元测试（crypto / artifacts / auth / logging）
 ├── scripts/                        # 模型下载、环境诊断、镜像构建推送、冒烟测试
 ├── .github/workflows/              # Lint 与按目标构建镜像
 ├── .env.example                    # 全量环境变量模板（严禁真实密钥）
@@ -57,7 +59,7 @@ tensorplex/
 - **同步 vs 异步边界**：
   - 短耗时请求走同步端点（`/v1/chat/completions`、`/v1/completions`、`/v1/infer`）。
   - 长耗时图像/视频/音频生成走异步任务（`POST /v1/jobs` + `GET/DELETE /v1/jobs/{job_id}`，支持 AES-256-GCM 加密信封，历史记录按 `JOB_RETENTION_SECONDS` 与 `MAX_JOB_HISTORY` 自动淘汰）。
-  - 二进制产物统一通过 `ArtifactStore` 按引擎隔离写入 `<OUTPUT_DIR>/<engine_type>/`，通过 `GET /v1/files`、`GET /v1/files/{artifact_id}`（未加密文件与 `?decrypt=false` 直接 `FileResponse` 流式返回；加密文件默认异步实时解密）、`DELETE /v1/files/{artifact_id}` 获取与管理；超过 `OUTPUT_RETENTION_SECONDS`（默认 3600 秒）自动清理（含孤儿文件）。
+  - 二进制产物统一通过 `ArtifactStore` 按引擎隔离写入 `<OUTPUT_DIR>/<engine_type>/`，通过 `GET /v1/files`、`GET /v1/files/{artifact_id}`（未加密文件与 `?decrypt=false` 直接 `FileResponse` 流式返回；开启 `OUTPUT_ENCRYPTION_ENABLED=true` 时严格仅返回 `TPX1` 密文供客户端解密）、`DELETE /v1/files/{artifact_id}` 获取与管理；超过 `OUTPUT_RETENTION_SECONDS`（默认 3600 秒）自动清理（含孤儿文件）。
 - **错误码**：统一使用 `serving/core/errors.py` 中定义的 `ErrorCode`（`ERR_AUTH`、`ERR_INVALID_PAYLOAD`、`ERR_DECRYPT_FAILED`、`ERR_OOM`、`ERR_TIMEOUT`、`ERR_ENGINE_CRASH`、`ERR_STORAGE_FULL` 等）。
 - **生命周期与优雅退出**：
   - 提供 `/health`（存活/显存状态）与 `/ready`（就绪探针）端点。

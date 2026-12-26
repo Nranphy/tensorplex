@@ -1,8 +1,18 @@
+# VCS & CI
 .git
 .github
+
+# Environment & secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.crt
+
+# Data, model weights, generated artifacts & runtime caches
+data/
+workspace/
 models/
 outputs/
 cache/
@@ -14,12 +24,36 @@ hf_cache/
 *.pth
 *.ckpt
 *.onnx
-*.log
+*.enc
+*.meta.json
+*.mp4
+*.webm
+*.mov
+*.wav
+*.mp3
+*.flac
+*.m4a
+
+# Python & uv
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.ruff_cache/
 .venv/
 venv/
+.uv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node.js & WebUI
+node_modules/
+webui/node_modules/
+webui/dist/
+.pnpm-store/
+
+# Editors, logs & OS
+.vscode/
+.idea/
+*.log
 tmp/
 .DS_Store
+Thumbs.db

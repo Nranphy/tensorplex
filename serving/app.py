@@ -5,11 +5,14 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from serving.core.artifacts import ArtifactStore
@@ -90,6 +93,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
 
+    cors_origins = [o.strip() for o in cfg.cors_allow_origins.split(",") if o.strip()]
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["Content-Disposition", "X-Artifact-Encrypted"],
+        )
+
+    web_dir = Path(__file__).resolve().parent.parent / "webui" / "dist"
+    if cfg.enable_web_ui and web_dir.is_dir():
+        app.mount("/ui", StaticFiles(directory=str(web_dir), html=True), name="web_ui")
+
+        @app.get("/", include_in_schema=False)
+        async def root_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/ui/")
+
     @app.exception_handler(ServingError)
     async def _handle_serving_error(_: Request, exc: ServingError) -> JSONResponse:
         return _error_response(exc)
@@ -117,6 +139,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_id": cfg.model_id,
             "payload_encryption_enabled": cfg.payload_encryption_enabled,
             "output_encryption_enabled": cfg.output_encryption_enabled,
+            "payload_encryption_kid": cfg.payload_encryption_kid if cipher.enabled else "",
+            "request_timeout_seconds": cfg.request_timeout_seconds,
+            "output_retention_seconds": cfg.output_retention_seconds,
             "engine_ready": bool(engine_health.get("ready")),
             "gpu_count": gpu_count,
             "vram_total_gb": round(total_vram_gb, 2),
@@ -153,6 +178,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             req = InferenceRequest(**decrypted)
             encrypted_mode = True
         else:
+            if cfg.payload_encryption_enabled:
+                raise ServingError(
+                    ErrorCode.INVALID_PAYLOAD,
+                    "PAYLOAD_ENCRYPTION_ENABLED=true requires an AES-256-GCM encrypted envelope.",
+                )
             req = InferenceRequest(**body)
 
         output, latency_ms = await jobs.run_sync(
@@ -169,12 +199,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             output=output,
         )
         resp_dict = resp.model_dump()
-        if encrypted_mode and cipher.enabled:
+        if (encrypted_mode or cfg.payload_encryption_enabled) and cipher.enabled:
             return JSONResponse(status_code=200, content=cipher.encrypt_dict(resp_dict).model_dump())
         return JSONResponse(status_code=200, content=resp_dict)
 
     @app.post("/v1/chat/completions", dependencies=[Depends(require_auth)])
     async def chat_completions(request: Request) -> JSONResponse:
+        if cfg.payload_encryption_enabled:
+            raise ServingError(
+                ErrorCode.INVALID_PAYLOAD,
+                "Plaintext /v1/chat/completions is disabled when PAYLOAD_ENCRYPTION_ENABLED=true. "
+                "Send an AES-256-GCM envelope to POST /v1/infer with task_type='chat'.",
+            )
         task_id = uuid4().hex
         start = time.monotonic()
         payload = await request.json()
@@ -204,6 +240,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/completions", dependencies=[Depends(require_auth)])
     async def completions(request: Request) -> JSONResponse:
+        if cfg.payload_encryption_enabled:
+            raise ServingError(
+                ErrorCode.INVALID_PAYLOAD,
+                "Plaintext /v1/completions is disabled when PAYLOAD_ENCRYPTION_ENABLED=true. "
+                "Send an AES-256-GCM envelope to POST /v1/infer with task_type='completion'.",
+            )
         task_id = uuid4().hex
         payload = await request.json()
         if not isinstance(payload, dict):
@@ -226,16 +268,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             req = JobCreateRequest(**decrypted)
             encrypted_mode = True
         else:
+            if cfg.payload_encryption_enabled:
+                raise ServingError(
+                    ErrorCode.INVALID_PAYLOAD,
+                    "PAYLOAD_ENCRYPTION_ENABLED=true requires an AES-256-GCM encrypted envelope.",
+                )
             req = JobCreateRequest(**body)
 
         record = jobs.submit(
             task_type=req.task_type,
             payload=req.payload,
             timeout_seconds=req.timeout_seconds,
-            encrypted_response=encrypted_mode,
+            encrypted_response=encrypted_mode or cfg.payload_encryption_enabled,
         )
         data = record.model_dump()
-        if encrypted_mode and cipher.enabled:
+        if (encrypted_mode or cfg.payload_encryption_enabled) and cipher.enabled:
             return JSONResponse(status_code=202, content=cipher.encrypt_dict(data).model_dump())
         return JSONResponse(status_code=202, content=data)
 
@@ -244,7 +291,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         record = jobs.get(job_id)
         data = record.model_dump()
         want_encrypted = (
-            jobs.is_encrypted_job(job_id)
+            cfg.payload_encryption_enabled
+            or jobs.is_encrypted_job(job_id)
             or request.headers.get("x-encrypt-response", "").lower() == "true"
         )
         if want_encrypted and cipher.enabled:
@@ -263,21 +311,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/v1/files/{artifact_id}", dependencies=[Depends(require_auth)])
     async def download_file(
         artifact_id: str,
-        decrypt: bool = Query(default=True, description="Decrypt TPX1 encrypted artifact on the fly"),
+        decrypt: bool | None = Query(
+            default=None,
+            description="Decrypt TPX1 encrypted artifact on the fly (disabled when OUTPUT_ENCRYPTION_ENABLED=true)",
+        ),
     ) -> Response:
         file_path, meta = artifacts.get_file_path(artifact_id)
         is_encrypted = bool(meta.get("encrypted"))
 
-        # Stream directly from disk when plaintext or when caller requests raw encrypted blob
-        if not is_encrypted or not decrypt:
+        # Strict mode: when OUTPUT_ENCRYPTION_ENABLED=true, never transmit plaintext through gateways.
+        if cfg.output_encryption_enabled and is_encrypted:
+            if decrypt is True:
+                raise ServingError(
+                    ErrorCode.INVALID_PAYLOAD,
+                    "Server-side decryption is disabled when OUTPUT_ENCRYPTION_ENABLED=true. "
+                    "Fetch the TPX1 ciphertext (decrypt=false) and decrypt on the client.",
+                )
+            effective_decrypt = False
+        else:
+            effective_decrypt = True if decrypt is None else decrypt
+
+        # Stream directly from disk when plaintext or when returning raw encrypted TPX1 blob
+        if not is_encrypted or not effective_decrypt:
             media_type = (
                 "application/octet-stream"
-                if (is_encrypted and not decrypt)
+                if (is_encrypted and not effective_decrypt)
                 else str(meta.get("content_type") or "application/octet-stream")
             )
             download_name = (
                 str(meta["stored_name"])
-                if (is_encrypted and not decrypt)
+                if (is_encrypted and not effective_decrypt)
                 else str(meta.get("filename") or f"{artifact_id}.bin")
             )
             return FileResponse(
@@ -285,11 +348,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 media_type=media_type,
                 headers={
                     "Content-Disposition": f'inline; filename="{download_name}"',
-                    "X-Artifact-Encrypted": "true" if (is_encrypted and not decrypt) else "false",
+                    "X-Artifact-Encrypted": "true" if (is_encrypted and not effective_decrypt) else "false",
                 },
             )
 
-        # Encrypted artifact with on-the-fly decryption offloaded off the event loop
+        # Historical encrypted artifact with on-the-fly decryption (only when OUTPUT_ENCRYPTION_ENABLED=false)
         blob, meta = await artifacts.load_artifact_async(artifact_id, decrypt=True)
         media_type = str(meta.get("content_type") or "application/octet-stream")
         download_name = str(meta.get("filename") or f"{artifact_id}.bin")
