@@ -56,6 +56,8 @@ export async function apiJson(config, path, options = {}) {
       ...(options.headers || {}),
     }),
   });
+  handleUnauthorizedIfNeeded(resp.status);
+
   const text = await resp.text();
   let data = {};
   try {
@@ -64,7 +66,6 @@ export async function apiJson(config, path, options = {}) {
     throw new Error(`HTTP ${resp.status}`);
   }
   if (!resp.ok) {
-    handleUnauthorizedIfNeeded(resp.status);
     throw new Error(data?.error?.message || data?.detail || `HTTP ${resp.status}`);
   }
   if (isEncryptedEnvelope(data)) {

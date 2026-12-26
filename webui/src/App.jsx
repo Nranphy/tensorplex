@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AuthGate from "./components/AuthGate.jsx";
 import GalleryView from "./components/GalleryView.jsx";
 import Header from "./components/Header.jsx";
@@ -34,9 +34,14 @@ function loadInitialSession() {
 }
 
 export default function App() {
-  const [session, setSession] = useState(loadInitialSession);
+  const initialSessionRef = useRef(null);
+  if (initialSessionRef.current === null) {
+    initialSessionRef.current = loadInitialSession();
+  }
+
+  const [session, setSession] = useState(initialSessionRef.current);
   const [authenticated, setAuthenticated] = useState(false);
-  const [checkingAuth, setCheckingAuth] = useState(() => Boolean(loadInitialSession().token));
+  const [checkingAuth, setCheckingAuth] = useState(Boolean(initialSessionRef.current.token));
   const [activeTab, setActiveTab] = useState("studio");
   const [showSettings, setShowSettings] = useState(false);
   const [health, setHealth] = useState(null);
@@ -45,7 +50,7 @@ export default function App() {
   const showToast = useCallback((msg) => setToast(msg), []);
 
   useEffect(() => {
-    if (!toast) return;
+    if (!toast) return undefined;
     const t = setTimeout(() => setToast(""), 3000);
     return () => clearTimeout(t);
   }, [toast]);
@@ -59,22 +64,20 @@ export default function App() {
     }
   }, []);
 
-  const refreshHealth = useCallback(async (overrideBaseUrl) => {
-    const targetUrl = overrideBaseUrl !== undefined ? overrideBaseUrl : session.apiBaseUrl;
+  const refreshHealth = useCallback(async () => {
     try {
-      const h = await fetchHealth(targetUrl);
+      const h = await fetchHealth(session.apiBaseUrl);
       setHealth(h);
     } catch (err) {
       setHealth({ error: err.message });
     }
   }, [session.apiBaseUrl]);
 
-  // Automatically sync backend runtime env (engine, encryption flags, kid, VRAM) on load
+  // Automatically sync backend runtime env whenever apiBaseUrl changes
   useEffect(() => {
     refreshHealth();
   }, [refreshHealth]);
 
-  // Derive effective runtime config automatically from backend /health + Vite env defaults
   const config = useMemo(() => {
     const hasLiveHealth = Boolean(health && !health.error);
     const payloadEncryption = hasLiveHealth
@@ -99,7 +102,9 @@ export default function App() {
     const next = { ...session, apiBaseUrl, token };
     persistSession(next);
     setAuthenticated(true);
-    refreshHealth(apiBaseUrl);
+    if (apiBaseUrl === session.apiBaseUrl) {
+      refreshHealth();
+    }
   }
 
   function handleSaveSettings(partial) {
@@ -107,9 +112,6 @@ export default function App() {
     persistSession(next);
     setShowSettings(false);
     showToast("已保存");
-    if (partial.apiBaseUrl !== undefined && partial.apiBaseUrl !== session.apiBaseUrl) {
-      refreshHealth(partial.apiBaseUrl);
-    }
   }
 
   const handleLogout = useCallback(() => {
@@ -124,10 +126,10 @@ export default function App() {
     setShowSettings(false);
   }, []);
 
-  // Re-verify persisted session token on startup so forged/expired tokens cannot bypass AuthGate
+  // Re-verify persisted session token once on startup
   useEffect(() => {
     let active = true;
-    const initial = loadInitialSession();
+    const initial = initialSessionRef.current;
     if (!initial.token) {
       setCheckingAuth(false);
       return undefined;
@@ -156,55 +158,51 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, [handleLogout]);
 
-  if (checkingAuth) {
-    return (
-      <div className="auth-page">
-        <div className="muted">验证会话中...</div>
-      </div>
-    );
-  }
-
-  if (!authenticated) {
-    return (
-      <AuthGate
-        initialBaseUrl={session.apiBaseUrl}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
-  }
-
   return (
     <>
-      <Header
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        health={health}
-        e2eEnabled={config.encryptionRequired}
-        onToggleSettings={() => setShowSettings((v) => !v)}
-        onLogout={handleLogout}
-      />
-
-      {showSettings && (
-        <SettingsDrawer
-          config={config}
-          health={health}
-          onSave={handleSaveSettings}
-          onRefreshHealth={() => refreshHealth()}
+      {checkingAuth ? (
+        <div className="auth-page">
+          <div className="muted">验证会话中...</div>
+        </div>
+      ) : !authenticated ? (
+        <AuthGate
+          initialBaseUrl={session.apiBaseUrl}
+          onAuthenticated={handleAuthenticated}
         />
-      )}
-
-      <main className="main-container">
-        {activeTab === "studio" ? (
-          <StudioView
-            config={config}
+      ) : (
+        <>
+          <Header
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
             health={health}
-            onOpenSettings={() => setShowSettings(true)}
-            onToast={showToast}
+            e2eEnabled={config.encryptionRequired}
+            onToggleSettings={() => setShowSettings((v) => !v)}
+            onLogout={handleLogout}
           />
-        ) : (
-          <GalleryView config={config} onToast={showToast} />
-        )}
-      </main>
+
+          {showSettings && (
+            <SettingsDrawer
+              config={config}
+              health={health}
+              onSave={handleSaveSettings}
+              onRefreshHealth={refreshHealth}
+            />
+          )}
+
+          <main className="main-container">
+            {activeTab === "studio" ? (
+              <StudioView
+                config={config}
+                health={health}
+                onOpenSettings={() => setShowSettings(true)}
+                onToast={showToast}
+              />
+            ) : (
+              <GalleryView config={config} onToast={showToast} />
+            )}
+          </main>
+        </>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </>
