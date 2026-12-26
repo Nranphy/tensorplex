@@ -26,7 +26,8 @@
 
 ```text
 tensorplex/
-├── base/Dockerfile                 # 通用基础镜像（CUDA/Python 锁定版本、非 root 用户、缓存与 tini）
+├── Dockerfile                      # 统一多阶段镜像（uv + WebUI 构建 + CUDA/Python + vLLM/vLLM-Omni + tini）
+├── docker-bake.hcl                 # Buildx Bake 配置（含 GHCR 层缓存）
 ├── engines/                        # 按推理框架划分，均实现 EngineRunner 接口
 │   ├── vllm/                       # 纯文本 LLM 推理（OpenAI 兼容）
 │   ├── vllm_omni/                  # 全模态 / 多阶段推理（vLLM-Omni）
@@ -80,7 +81,7 @@ tensorplex/
 新增推理后端（如 `SGLang`、`stable-diffusion.cpp`、TTS/ASR）时：
 1. 复制 `engines/_template/` 为 `engines/<engine_name>/`，实现 `runner.py` 中的 `start`、`health`、`infer`、`shutdown` 及 `create_runner(settings)`。
 2. 在 `serving/core/config.py`（`engine_type`）和 `serving/core/engine_base.py`（`_ENGINE_MODULE_MAP`）注册新后端。
-3. 编写对应的 `Dockerfile`（基于 `base/Dockerfile`、锁定版本、清理缓存）和 `README.md`（必须包含：硬件要求、环境变量、构建命令、启动方式、调用示例及常见故障排查）。
+3. 按需在根目录 `Dockerfile` 安装对应依赖，并编写引擎 `README.md`（必须包含：硬件要求、环境变量、构建命令、启动方式、调用示例及常见故障排查）。
 
 ## 7. 协作与提交规范
 

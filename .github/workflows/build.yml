@@ -1,36 +1,27 @@
-name: Build Images
+name: Build Image
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      target:
-        description: "Bake target/group (default builds & pushes both vllm and vllm-omni)"
-        type: choice
-        required: true
-        default: "default"
-        options:
-          - default
-          - vllm
-          - vllm-omni
       tag:
         description: "Image tag (defaults to git ref name, e.g. v0.1.0)"
         type: string
         required: false
         default: ""
-      vllm_version:
-        description: "Optional vLLM version override"
+      vllm_pip_spec:
+        description: "Optional vLLM pip spec override (e.g. vllm==x.y.z)"
         type: string
         required: false
-        default: "0.6.6.post1"
+        default: "vllm"
       vllm_omni_pip_spec:
-        description: "Optional vLLM-Omni pip spec override"
+        description: "Optional vLLM-Omni pip spec override (e.g. vllm-omni==x.y.z)"
         type: string
         required: false
         default: "vllm-omni"
       push:
-        description: "Push built engine images to GHCR"
+        description: "Push image to GHCR"
         type: boolean
         default: true
 
@@ -39,12 +30,12 @@ permissions:
   packages: write
 
 jobs:
-  bake:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
-      - name: Free disk space for GPU images
+      - name: Free disk space for GPU image
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
@@ -59,13 +50,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build images with Docker Buildx Bake
+      - name: Build unified Tensorplex image
         env:
-          TARGET: ${{ inputs.target || 'default' }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-          VLLM_VERSION: ${{ inputs.vllm_version || '0.6.6.post1' }}
+          VLLM_PIP_SPEC: ${{ inputs.vllm_pip_spec || 'vllm' }}
           VLLM_OMNI_PIP_SPEC: ${{ inputs.vllm_omni_pip_spec || 'vllm-omni' }}
           DO_PUSH: ${{ github.event_name == 'push' || inputs.push == true }}
         run: |
@@ -76,9 +66,8 @@ jobs:
             PUSH_FLAG="--push"
           fi
           bash scripts/build_and_push.sh \
-            --target "${TARGET}" \
             --registry "${REGISTRY}" \
             --tag "${TAG}" \
-            --vllm-version "${VLLM_VERSION}" \
+            --vllm-spec "${VLLM_PIP_SPEC}" \
             --vllm-omni-spec "${VLLM_OMNI_PIP_SPEC}" \
             ${PUSH_FLAG}

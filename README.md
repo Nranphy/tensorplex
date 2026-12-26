@@ -10,14 +10,9 @@
 
 ---
 
-## 镜像一览
+## 镜像说明
 
-使用 `docker buildx bake`（[docker-bake.hcl](docker-bake.hcl)）在构建图内复用共享基础层（[base/Dockerfile](base/Dockerfile)），**无需单独推送 `base` 镜像**，一次构建即可产出两个业务镜像：
-
-| 镜像 | 说明 |
-| --- | --- |
-| `tensorplex-vllm:<TAG>` | 纯文本 LLM 推理镜像（`vLLM`，OpenAI 兼容） |
-| `tensorplex-vllm-omni:<TAG>` | 全模态 / 音视频图像生成镜像（`vLLM-Omni`，如 MiniMax H3） |
+仓库采用单一统一镜像 **`tensorplex:<TAG>`**（[Dockerfile](Dockerfile) + [docker-bake.hcl](docker-bake.hcl)），内置 `vLLM` + `vLLM-Omni` + 静态 `WebUI`（不含任何模型权重）。启动时仅通过环境变量 `ENGINE_TYPE=vllm|vllm-omni` 切换纯文本或全模态推理模式。
 
 ---
 
@@ -25,14 +20,10 @@
 
 ### 1. 构建镜像
 
-直接在 GitHub Actions（**Actions → Build Images → Run workflow**）选择 `target: default`（默认同时构建并推送 `vllm` 和 `vllm-omni`），或在本地执行：
+直接在 GitHub Actions（**Actions → Build Image → Run workflow**）填好 `tag`（如 `v0.1.0`）一键构建推送到 GHCR，或在本地执行：
 
 ```bash
-# 同时构建并推送 vllm 与 vllm-omni（自动复用内部 base 层）
-bash scripts/build_and_push.sh --target default --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
-
-# 或仅构建单个引擎（vllm | vllm-omni）
-bash scripts/build_and_push.sh --target vllm-omni --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
+bash scripts/build_and_push.sh --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
 ```
 
 ### 2. 启动容器
@@ -46,7 +37,7 @@ docker run --gpus all -p 8000:8000 \
   -e MODEL_ID=Qwen/Qwen2.5-7B-Instruct \
   -e AUTO_DOWNLOAD_MODEL=true \
   -e API_KEY="your-strong-api-key" \
-  ghcr.io/your-org/tensorplex-vllm:v0.1.0
+  ghcr.io/your-org/tensorplex:v0.1.0
 
 # 方式 B：挂载持久化卷（例如 /workspace），直接加载本地权重
 docker run --gpus all -p 8000:8000 \
@@ -59,7 +50,7 @@ docker run --gpus all -p 8000:8000 \
   -e HF_HOME=/workspace/cache/huggingface \
   -e EXTRA_ENGINE_ARGS="--task-type fl2va --num-gpus 2" \
   -e API_KEY="your-strong-api-key" \
-  ghcr.io/your-org/tensorplex-vllm-omni:v0.1.0
+  ghcr.io/your-org/tensorplex:v0.1.0
 ```
 
 冒烟验证：

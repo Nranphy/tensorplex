@@ -29,13 +29,10 @@
 
 ## 镜像构建
 
-使用 Docker Buildx Bake（自动复用内部 `base` 与 `webui` 层）：
-
 ```bash
-bash scripts/build_and_push.sh --target vllm \
+bash scripts/build_and_push.sh \
   --registry ghcr.io/your-org/tensorplex \
   --tag v0.1.0 \
-  --vllm-version 0.6.6.post1 \
   --push
 ```
 
@@ -44,10 +41,11 @@ bash scripts/build_and_push.sh --target vllm \
 ```bash
 docker run --gpus all -p 8000:8000 \
   -v /path/to/host/data:/data \
+  -e ENGINE_TYPE=vllm \
   -e MODEL_ID=Qwen/Qwen2.5-7B-Instruct \
   -e API_KEY="your-strong-api-key" \
   -e HF_TOKEN="hf_xxx" \
-  ghcr.io/your-org/tensorplex-vllm:v0.1.0
+  ghcr.io/your-org/tensorplex:v0.1.0
 ```
 
 ## API 调用示例

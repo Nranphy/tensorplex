@@ -24,13 +24,10 @@
 
 ## 镜像构建
 
-使用 Docker Buildx Bake（自动复用内部 `base` 与 `webui` 层）：
-
 ```bash
-bash scripts/build_and_push.sh --target vllm-omni \
+bash scripts/build_and_push.sh \
   --registry ghcr.io/your-org/tensorplex \
   --tag v0.1.0 \
-  --vllm-omni-spec "vllm-omni" \
   --push
 ```
 
@@ -39,11 +36,12 @@ bash scripts/build_and_push.sh --target vllm-omni \
 ```bash
 docker run --gpus all -p 8000:8000 \
   -v /path/to/host/data:/data \
+  -e ENGINE_TYPE=vllm-omni \
   -e MODEL_ID="<YOUR_OMNI_MODEL_ID>" \
   -e EXTRA_ENGINE_ARGS="--task-type fl2va --num-gpus 2" \
   -e REQUEST_TIMEOUT_SECONDS=900 \
   -e API_KEY="your-strong-api-key" \
-  ghcr.io/your-org/tensorplex-vllm-omni:v0.1.0
+  ghcr.io/your-org/tensorplex:v0.1.0
 ```
 
 ## 异步任务与产物下载示例
