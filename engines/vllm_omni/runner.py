@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 _VIDEO_ENDPOINTS = frozenset({"/v1/videos", "/v1/videos/sync"})
 _UNLIMITED_UPSTREAM_TIMEOUT_SECONDS = 86400
 _TQDM_PROGRESS_RE = re.compile(
-    r"(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<step>\d+)/(?P<total>\d+)\s*\[(?P<elapsed>[^<\]]+)<(?P<eta>[^,\]]+)"
+    r"(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<step>\d+)/(?P<total>\d+)\s*\[(?P<elapsed>[^<\]]+)<(?P<eta>[^,\]]+)(?:,|\])"
 )
 _IGNORE_TQDM_PREFIXES = ("loading shards", "loading weights", "fetching")
 
@@ -154,9 +154,11 @@ class VLLMOmniRunner(EngineRunner):
     def _drain_stderr(self, stream: Any) -> None:
         """Forward child stderr verbatim while safely extracting tqdm progress."""
         buf = ""
+        last_emitted: dict[str, Any] | None = None
+        read_fn = getattr(stream, "read1", stream.read)
         try:
             while True:
-                chunk = stream.read(4096)
+                chunk = read_fn(4096)
                 if not chunk:
                     break
                 try:
@@ -177,7 +179,13 @@ class VLLMOmniRunner(EngineRunner):
                     buf = parts.pop() if parts else ""
                     for seg in parts:
                         parsed = parse_tqdm_progress(seg)
-                        if parsed is not None:
+                        if parsed is not None and parsed != last_emitted:
+                            last_emitted = parsed
+                            self._emit_stderr_progress(parsed)
+                    if buf:
+                        parsed = parse_tqdm_progress(buf)
+                        if parsed is not None and parsed != last_emitted:
+                            last_emitted = parsed
                             self._emit_stderr_progress(parsed)
                 except Exception:
                     buf = ""
@@ -249,7 +257,7 @@ class VLLMOmniRunner(EngineRunner):
             model_id=self.settings.model_id,
             stage_config=bool(self.settings.omni_stage_config_path.strip()),
         )
-        self.process = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE)
+        self.process = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE, bufsize=0)
         if self.process.stderr is not None:
             self._stderr_thread = threading.Thread(
                 target=self._drain_stderr,
