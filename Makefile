@@ -14,7 +14,7 @@ help:
 	@echo "  make test-syntax      - Compile-check all Python files"
 
 test:
-	pytest -q tests
+	python -m pytest -q tests
 
 test-syntax:
 	python -m compileall -q serving engines scripts tests

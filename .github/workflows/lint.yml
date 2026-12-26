@@ -17,7 +17,7 @@ jobs:
       - run: pip install ruff==0.8.4 pytest==8.3.4 -r serving/core/requirements.txt
       - run: ruff check serving engines scripts tests
       - run: python -m compileall -q serving engines scripts tests
-      - run: pytest -q tests
+      - run: python -m pytest -q tests
 
   lint-shell:
     runs-on: ubuntu-latest
