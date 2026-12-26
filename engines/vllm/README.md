@@ -29,15 +29,14 @@
 
 ## 镜像构建
 
-```bash
-# 1. 构建基础镜像
-bash scripts/build_and_push.sh --target base --registry ghcr.io/your-org/tensorplex --tag v0.1.0
+使用 Docker Buildx Bake（自动复用内部 `base` 与 `webui` 层）：
 
-# 2. 构建 vLLM 引擎镜像
-docker build -f engines/vllm/Dockerfile \
-  --build-arg BASE_IMAGE=ghcr.io/your-org/tensorplex-base:v0.1.0 \
-  --build-arg VLLM_VERSION=0.6.6.post1 \
-  -t ghcr.io/your-org/tensorplex-vllm:v0.1.0 .
+```bash
+bash scripts/build_and_push.sh --target vllm \
+  --registry ghcr.io/your-org/tensorplex \
+  --tag v0.1.0 \
+  --vllm-version 0.6.6.post1 \
+  --push
 ```
 
 ## 启动容器

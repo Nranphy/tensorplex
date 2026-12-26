@@ -24,11 +24,14 @@
 
 ## 镜像构建
 
+使用 Docker Buildx Bake（自动复用内部 `base` 与 `webui` 层）：
+
 ```bash
-docker build -f engines/vllm_omni/Dockerfile \
-  --build-arg BASE_IMAGE=ghcr.io/your-org/tensorplex-base:v0.1.0 \
-  --build-arg VLLM_OMNI_PIP_SPEC="vllm-omni==<PINNED_VERSION>" \
-  -t ghcr.io/your-org/tensorplex-vllm-omni:v0.1.0 .
+bash scripts/build_and_push.sh --target vllm-omni \
+  --registry ghcr.io/your-org/tensorplex \
+  --tag v0.1.0 \
+  --vllm-omni-spec "vllm-omni" \
+  --push
 ```
 
 ## 启动容器
