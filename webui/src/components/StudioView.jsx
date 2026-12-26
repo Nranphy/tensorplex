@@ -345,6 +345,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
         const record = await apiJson(config, "/v1/jobs", {
           method: "POST",
           body: JSON.stringify(body),
+          plainRequest: reqObj,
         });
         setJobId(record.job_id);
         setRawRecord(record);
@@ -368,6 +369,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
         resp = await apiJson(config, "/v1/infer", {
           method: "POST",
           body: JSON.stringify(envelope),
+          plainRequest: inferReq,
         });
       } else {
         resp = await apiJson(config, resolvedRoute.path, {

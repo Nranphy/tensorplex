@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import AuthGate from "./components/AuthGate.jsx";
 import GalleryView from "./components/GalleryView.jsx";
 import Header from "./components/Header.jsx";
+import InspectorDrawer from "./components/InspectorDrawer.jsx";
 import SettingsDrawer from "./components/SettingsDrawer.jsx";
 import StudioView from "./components/StudioView.jsx";
-import { fetchHealth, setUnauthorizedHandler, verifyToken } from "./lib/api.js";
+import { fetchHealth } from "./lib/api.js";
+import { subscribeApiTraces } from "./lib/inspector.js";
 
 const SESSION_KEY = "tensorplex_webui_session_v1";
 
@@ -34,23 +36,21 @@ function loadInitialSession() {
 }
 
 export default function App() {
-  const initialSessionRef = useRef(null);
-  if (initialSessionRef.current === null) {
-    initialSessionRef.current = loadInitialSession();
-  }
-
-  const [session, setSession] = useState(initialSessionRef.current);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [checkingAuth, setCheckingAuth] = useState(Boolean(initialSessionRef.current.token));
+  const [session, setSession] = useState(loadInitialSession);
+  const [authenticated, setAuthenticated] = useState(() => Boolean(loadInitialSession().token));
   const [activeTab, setActiveTab] = useState("studio");
   const [showSettings, setShowSettings] = useState(false);
+  const [showInspector, setShowInspector] = useState(false);
+  const [traces, setTraces] = useState([]);
   const [health, setHealth] = useState(null);
   const [toast, setToast] = useState("");
 
   const showToast = useCallback((msg) => setToast(msg), []);
 
+  useEffect(() => subscribeApiTraces(setTraces), []);
+
   useEffect(() => {
-    if (!toast) return undefined;
+    if (!toast) return;
     const t = setTimeout(() => setToast(""), 3000);
     return () => clearTimeout(t);
   }, [toast]);
@@ -64,19 +64,31 @@ export default function App() {
     }
   }, []);
 
-  const refreshHealth = useCallback(async () => {
-    try {
-      const h = await fetchHealth(session.apiBaseUrl);
-      setHealth(h);
-    } catch (err) {
-      setHealth({ error: err.message });
-    }
-  }, [session.apiBaseUrl]);
+  const refreshHealth = useCallback(
+    async (overrideBaseUrl) => {
+      const targetUrl = overrideBaseUrl !== undefined ? overrideBaseUrl : session.apiBaseUrl;
+      try {
+        const h = await fetchHealth(targetUrl);
+        setHealth(h);
+      } catch (err) {
+        setHealth({ error: err.message });
+      }
+    },
+    [session.apiBaseUrl]
+  );
 
-  // Automatically sync backend runtime env whenever apiBaseUrl changes
+  // Initial fetch + automatic live status polling (5s while starting/offline, 30s when ready)
   useEffect(() => {
     refreshHealth();
   }, [refreshHealth]);
+
+  const isReady = Boolean(health && !health.error && health.engine_ready);
+  useEffect(() => {
+    if (!authenticated) return;
+    const intervalMs = isReady ? 30000 : 5000;
+    const timer = setInterval(() => refreshHealth(), intervalMs);
+    return () => clearInterval(timer);
+  }, [authenticated, isReady, refreshHealth]);
 
   const config = useMemo(() => {
     const hasLiveHealth = Boolean(health && !health.error);
@@ -102,9 +114,7 @@ export default function App() {
     const next = { ...session, apiBaseUrl, token };
     persistSession(next);
     setAuthenticated(true);
-    if (apiBaseUrl === session.apiBaseUrl) {
-      refreshHealth();
-    }
+    refreshHealth(apiBaseUrl);
   }
 
   function handleSaveSettings(partial) {
@@ -112,96 +122,95 @@ export default function App() {
     persistSession(next);
     setShowSettings(false);
     showToast("已保存");
+    if (partial.apiBaseUrl !== undefined && partial.apiBaseUrl !== session.apiBaseUrl) {
+      refreshHealth(partial.apiBaseUrl);
+    }
   }
 
-  const handleLogout = useCallback(() => {
+  function handleLogout() {
     sessionStorage.removeItem(SESSION_KEY);
-    setSession((prev) => ({
-      apiBaseUrl: prev.apiBaseUrl,
+    setSession({
+      apiBaseUrl: session.apiBaseUrl,
       token: "",
       cryptoKeyB64: "",
       cryptoPrevKeys: "",
-    }));
+    });
     setAuthenticated(false);
     setShowSettings(false);
-  }, []);
+    setShowInspector(false);
+  }
 
-  // Re-verify persisted session token once on startup
-  useEffect(() => {
-    let active = true;
-    const initial = initialSessionRef.current;
-    if (!initial.token) {
-      setCheckingAuth(false);
-      return undefined;
-    }
-    verifyToken(initial.apiBaseUrl, initial.token)
-      .then(() => {
-        if (active) setAuthenticated(true);
-      })
-      .catch(() => {
-        if (active) handleLogout();
-      })
-      .finally(() => {
-        if (active) setCheckingAuth(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [handleLogout]);
+  if (!authenticated) {
+    return (
+      <AuthGate
+        initialBaseUrl={session.apiBaseUrl}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
-  // Automatically clear session and return to AuthGate on any 401/403 API response
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      handleLogout();
-      setToast("Token 已失效，请重新验证");
-    });
-    return () => setUnauthorizedHandler(null);
-  }, [handleLogout]);
+  const hasHealthError = Boolean(health?.error || health?.status === "error");
+  const isStarting = Boolean(health && !hasHealthError && !health.engine_ready);
 
   return (
     <>
-      {checkingAuth ? (
-        <div className="auth-page">
-          <div className="muted">验证会话中...</div>
-        </div>
-      ) : !authenticated ? (
-        <AuthGate
-          initialBaseUrl={session.apiBaseUrl}
-          onAuthenticated={handleAuthenticated}
+      <Header
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        health={health}
+        e2eEnabled={config.encryptionRequired}
+        traceCount={traces.length}
+        onToggleInspector={() => setShowInspector((v) => !v)}
+        onToggleSettings={() => setShowSettings((v) => !v)}
+        onRefreshHealth={() => refreshHealth()}
+        onLogout={handleLogout}
+      />
+
+      {/* Live backend status strip */}
+      <div className={`status-strip ${hasHealthError ? "err" : isStarting ? "warn" : isReady ? "ok" : ""}`}>
+        {!health ? (
+          <span>正在获取后端状态...</span>
+        ) : health.error ? (
+          <span>后端离线：{health.error}</span>
+        ) : health.status === "error" ? (
+          <span>引擎启动失败：{health.startup_error || "未知错误"}</span>
+        ) : !health.engine_ready ? (
+          <span>
+            引擎启动/模型加载中（{health.model_id} · GPU {health.gpu_count} · 显存{" "}
+            {health.vram_free_gb}/{health.vram_total_gb} GB）— 每 5 秒自动刷新
+          </span>
+        ) : (
+          <span>
+            后端就绪 · {health.engine} · {health.model_id} · GPU {health.gpu_count} · 显存{" "}
+            {health.vram_free_gb}/{health.vram_total_gb} GB
+          </span>
+        )}
+      </div>
+
+      {showSettings && (
+        <SettingsDrawer
+          config={config}
+          health={health}
+          onSave={handleSaveSettings}
+          onRefreshHealth={() => refreshHealth()}
         />
-      ) : (
-        <>
-          <Header
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
+      )}
+
+      <main className="main-container">
+        {activeTab === "studio" ? (
+          <StudioView
+            config={config}
             health={health}
-            e2eEnabled={config.encryptionRequired}
-            onToggleSettings={() => setShowSettings((v) => !v)}
-            onLogout={handleLogout}
+            onOpenSettings={() => setShowSettings(true)}
+            onToast={showToast}
           />
+        ) : (
+          <GalleryView config={config} onToast={showToast} />
+        )}
+      </main>
 
-          {showSettings && (
-            <SettingsDrawer
-              config={config}
-              health={health}
-              onSave={handleSaveSettings}
-              onRefreshHealth={refreshHealth}
-            />
-          )}
-
-          <main className="main-container">
-            {activeTab === "studio" ? (
-              <StudioView
-                config={config}
-                health={health}
-                onOpenSettings={() => setShowSettings(true)}
-                onToast={showToast}
-              />
-            ) : (
-              <GalleryView config={config} onToast={showToast} />
-            )}
-          </main>
-        </>
+      {showInspector && (
+        <InspectorDrawer traces={traces} onClose={() => setShowInspector(false)} />
       )}
 
       {toast && <div className="toast">{toast}</div>}

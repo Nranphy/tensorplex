@@ -1,16 +1,5 @@
 import { decryptJson, decryptTpx1Buffer, isEncryptedEnvelope } from "./crypto.js";
-
-let unauthorizedHandler = null;
-
-export function setUnauthorizedHandler(fn) {
-  unauthorizedHandler = typeof fn === "function" ? fn : null;
-}
-
-function handleUnauthorizedIfNeeded(status) {
-  if (status === 401 || status === 403) {
-    unauthorizedHandler?.();
-  }
-}
+import { recordApiTrace } from "./inspector.js";
 
 export function resolveBaseUrl(apiBaseUrl) {
   const cleaned = (apiBaseUrl || "").trim().replace(/\/+$/, "");
@@ -48,33 +37,111 @@ export async function fetchHealth(apiBaseUrl) {
 }
 
 export async function apiJson(config, path, options = {}) {
+  const { plainRequest = null, trace = true, ...fetchOpts } = options;
+  const method = (fetchOpts.method || "GET").toUpperCase();
   const url = `${resolveBaseUrl(config.apiBaseUrl)}${path}`;
-  const resp = await fetch(url, {
-    ...options,
-    headers: buildHeaders(config.token, {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    }),
-  });
-  handleUnauthorizedIfNeeded(resp.status);
+  const t0 = performance.now();
 
-  const text = await resp.text();
-  let data = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`HTTP ${resp.status}`);
-  }
-  if (!resp.ok) {
-    throw new Error(data?.error?.message || data?.detail || `HTTP ${resp.status}`);
-  }
-  if (isEncryptedEnvelope(data)) {
-    if (!config.cryptoKeyB64) {
-      throw new Error("收到加密响应，请填写本地 AES-256-GCM 密钥。");
+  let wireRequest = null;
+  if (typeof fetchOpts.body === "string" && fetchOpts.body) {
+    try {
+      wireRequest = JSON.parse(fetchOpts.body);
+    } catch {
+      wireRequest = fetchOpts.body;
     }
-    return decryptJson(data, config.cryptoKid, config.cryptoKeyB64, config.cryptoPrevKeys);
   }
-  return data;
+
+  let status = 0;
+  let wireResponse = null;
+  let plainResponse = null;
+  let encrypted = isEncryptedEnvelope(wireRequest);
+
+  try {
+    const resp = await fetch(url, {
+      ...fetchOpts,
+      headers: buildHeaders(config.token, {
+        "Content-Type": "application/json",
+        ...(fetchOpts.headers || {}),
+      }),
+    });
+    status = resp.status;
+    const text = await resp.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      wireResponse = text;
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    wireResponse = data;
+
+    if (!resp.ok) {
+      plainResponse = data;
+      throw new Error(data?.error?.message || data?.detail || `HTTP ${resp.status}`);
+    }
+
+    if (isEncryptedEnvelope(data)) {
+      encrypted = true;
+      if (!config.cryptoKeyB64) {
+        throw new Error("收到加密响应，请填写本地 AES-256-GCM 密钥。");
+      }
+      plainResponse = await decryptJson(
+        data,
+        config.cryptoKid,
+        config.cryptoKeyB64,
+        config.cryptoPrevKeys
+      );
+      if (trace) {
+        recordApiTrace({
+          method,
+          path,
+          status,
+          durationMs: Math.round(performance.now() - t0),
+          encrypted,
+          ok: true,
+          plainRequest: plainRequest ?? wireRequest,
+          wireRequest,
+          wireResponse,
+          plainResponse,
+        });
+      }
+      return plainResponse;
+    }
+
+    plainResponse = data;
+    if (trace) {
+      recordApiTrace({
+        method,
+        path,
+        status,
+        durationMs: Math.round(performance.now() - t0),
+        encrypted,
+        ok: true,
+        plainRequest: plainRequest ?? wireRequest,
+        wireRequest,
+        wireResponse,
+        plainResponse,
+      });
+    }
+    return data;
+  } catch (err) {
+    if (trace) {
+      recordApiTrace({
+        method,
+        path,
+        status,
+        durationMs: Math.round(performance.now() - t0),
+        encrypted,
+        ok: false,
+        error: err.message,
+        plainRequest: plainRequest ?? wireRequest,
+        wireRequest,
+        wireResponse,
+        plainResponse: plainResponse ?? { error: err.message },
+      });
+    }
+    throw err;
+  }
 }
 
 /**
@@ -84,36 +151,74 @@ export async function apiJson(config, path, options = {}) {
 export async function fetchArtifactBlob(config, artifact) {
   const isEncrypted = Boolean(artifact.encrypted);
   const query = isEncrypted ? "?decrypt=false" : "";
-  const url = `${resolveBaseUrl(config.apiBaseUrl)}/v1/files/${encodeURIComponent(
-    artifact.artifact_id
-  )}${query}`;
+  const path = `/v1/files/${encodeURIComponent(artifact.artifact_id)}${query}`;
+  const url = `${resolveBaseUrl(config.apiBaseUrl)}${path}`;
+  const t0 = performance.now();
 
-  const resp = await fetch(url, { headers: buildHeaders(config.token) });
-  if (!resp.ok) {
-    handleUnauthorizedIfNeeded(resp.status);
-    throw new Error(`拉取文件失败 (HTTP ${resp.status})`);
-  }
+  try {
+    const resp = await fetch(url, { headers: buildHeaders(config.token) });
+    if (!resp.ok) throw new Error(`拉取文件失败 (HTTP ${resp.status})`);
 
-  const buf = await resp.arrayBuffer();
-  const encryptedFlag =
-    isEncrypted || resp.headers.get("X-Artifact-Encrypted") === "true";
+    const buf = await resp.arrayBuffer();
+    const encryptedFlag =
+      isEncrypted || resp.headers.get("X-Artifact-Encrypted") === "true";
 
-  if (encryptedFlag) {
-    if (!config.cryptoKeyB64) {
-      throw new Error("该产物已加密，请在设置中填写本地解密密钥。");
+    if (encryptedFlag) {
+      if (!config.cryptoKeyB64) {
+        throw new Error("该产物已加密，请在设置中填写本地解密密钥。");
+      }
+      const { bytes, contentType, header } = await decryptTpx1Buffer(
+        buf,
+        config.cryptoKid,
+        config.cryptoKeyB64,
+        config.cryptoPrevKeys
+      );
+      const mime = contentType || artifact.content_type || "application/octet-stream";
+      recordApiTrace({
+        method: "GET",
+        path,
+        status: resp.status,
+        durationMs: Math.round(performance.now() - t0),
+        encrypted: true,
+        ok: true,
+        plainRequest: { artifact_id: artifact.artifact_id, decrypt: "client-side (TPX1)" },
+        wireRequest: null,
+        wireResponse: { format: "TPX1", wire_bytes: buf.byteLength, header },
+        plainResponse: { content_type: mime, decrypted_bytes: bytes.byteLength },
+      });
+      return { blob: new Blob([bytes], { type: mime }), contentType: mime, decryptedLocally: true };
     }
-    const { bytes, contentType } = await decryptTpx1Buffer(
-      buf,
-      config.cryptoKid,
-      config.cryptoKeyB64,
-      config.cryptoPrevKeys
-    );
-    const mime = contentType || artifact.content_type || "application/octet-stream";
-    return { blob: new Blob([bytes], { type: mime }), contentType: mime, decryptedLocally: true };
-  }
 
-  const mime = artifact.content_type || resp.headers.get("Content-Type") || "application/octet-stream";
-  return { blob: new Blob([buf], { type: mime }), contentType: mime, decryptedLocally: false };
+    const mime = artifact.content_type || resp.headers.get("Content-Type") || "application/octet-stream";
+    recordApiTrace({
+      method: "GET",
+      path,
+      status: resp.status,
+      durationMs: Math.round(performance.now() - t0),
+      encrypted: false,
+      ok: true,
+      plainRequest: { artifact_id: artifact.artifact_id },
+      wireRequest: null,
+      wireResponse: { content_type: mime, bytes: buf.byteLength },
+      plainResponse: { content_type: mime, bytes: buf.byteLength },
+    });
+    return { blob: new Blob([buf], { type: mime }), contentType: mime, decryptedLocally: false };
+  } catch (err) {
+    recordApiTrace({
+      method: "GET",
+      path,
+      status: 0,
+      durationMs: Math.round(performance.now() - t0),
+      encrypted: isEncrypted,
+      ok: false,
+      error: err.message,
+      plainRequest: { artifact_id: artifact.artifact_id },
+      wireRequest: null,
+      wireResponse: null,
+      plainResponse: { error: err.message },
+    });
+    throw err;
+  }
 }
 
 export function mediaCategory(contentType) {
