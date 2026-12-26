@@ -12,9 +12,10 @@
 
 ## 镜像一览
 
+使用 `docker buildx bake`（[docker-bake.hcl](docker-bake.hcl)）在构建图内复用共享基础层（[base/Dockerfile](base/Dockerfile)），**无需单独推送 `base` 镜像**，一次构建即可产出两个业务镜像：
+
 | 镜像 | 说明 |
 | --- | --- |
-| `tensorplex-base:<TAG>` | 通用基础层（CUDA 12.4.1 / Python 3.11 / `serving/` 服务层），供引擎镜像继承 |
 | `tensorplex-vllm:<TAG>` | 纯文本 LLM 推理镜像（`vLLM`，OpenAI 兼容） |
 | `tensorplex-vllm-omni:<TAG>` | 全模态 / 音视频图像生成镜像（`vLLM-Omni`，如 MiniMax H3） |
 
@@ -24,13 +25,13 @@
 
 ### 1. 构建镜像
 
-可直接通过 GitHub Actions（**Actions → Build Images → Run workflow**）按 `base` → `vllm` / `vllm-omni` 顺序构建推送到 GHCR，或在本地执行：
+直接在 GitHub Actions（**Actions → Build Images → Run workflow**）选择 `target: default`（默认同时构建并推送 `vllm` 和 `vllm-omni`），或在本地执行：
 
 ```bash
-# 1) 构建基础镜像
-bash scripts/build_and_push.sh --target base --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
+# 同时构建并推送 vllm 与 vllm-omni（自动复用内部 base 层）
+bash scripts/build_and_push.sh --target default --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
 
-# 2) 构建目标引擎镜像（vllm | vllm-omni）
+# 或仅构建单个引擎（vllm | vllm-omni）
 bash scripts/build_and_push.sh --target vllm-omni --registry ghcr.io/your-org/tensorplex --tag v0.1.0 --push
 ```
 

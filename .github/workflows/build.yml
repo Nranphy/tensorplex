@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Image target to build"
+        description: "Bake target/group (default builds & pushes both vllm and vllm-omni)"
         type: choice
         required: true
-        default: "base"
+        default: "default"
         options:
-          - base
+          - default
           - vllm
           - vllm-omni
       tag:
@@ -19,18 +19,18 @@ on:
         type: string
         required: false
         default: ""
-      base_tag:
-        description: "Base image tag for engine builds (defaults to tag)"
+      vllm_version:
+        description: "Optional vLLM version override"
         type: string
         required: false
-        default: ""
-      extra_build_arg:
-        description: "Optional docker build-arg KEY=VAL (e.g. VLLM_OMNI_PIP_SPEC=vllm-omni==x.y.z)"
+        default: "0.6.6.post1"
+      vllm_omni_pip_spec:
+        description: "Optional vLLM-Omni pip spec override"
         type: string
         required: false
-        default: ""
+        default: "vllm-omni"
       push:
-        description: "Push image to GHCR"
+        description: "Push built engine images to GHCR"
         type: boolean
         default: true
 
@@ -39,7 +39,7 @@ permissions:
   packages: write
 
 jobs:
-  build:
+  bake:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -51,21 +51,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Resolve image registry and flags
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_BASE_TAG: ${{ inputs.base_tag }}
-          REF_NAME: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          REGISTRY="ghcr.io/$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]')"
-          TAG="${INPUT_TAG:-${REF_NAME}}"
-          BASE_TAG="${INPUT_BASE_TAG:-${TAG}}"
-          echo "registry=${REGISTRY}" >> "${GITHUB_OUTPUT}"
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "base_image=${REGISTRY}-base:${BASE_TAG}" >> "${GITHUB_OUTPUT}"
-
       - name: Log in to GHCR
         if: github.event_name == 'push' || inputs.push == true
         uses: docker/login-action@v4
@@ -74,27 +59,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build target image
+      - name: Build images with Docker Buildx Bake
         env:
-          TARGET: ${{ inputs.target || 'base' }}
-          REGISTRY: ${{ steps.meta.outputs.registry }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          BASE_IMAGE: ${{ steps.meta.outputs.base_image }}
-          EXTRA_BUILD_ARG: ${{ inputs.extra_build_arg }}
+          TARGET: ${{ inputs.target || 'default' }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          VLLM_VERSION: ${{ inputs.vllm_version || '0.6.6.post1' }}
+          VLLM_OMNI_PIP_SPEC: ${{ inputs.vllm_omni_pip_spec || 'vllm-omni' }}
           DO_PUSH: ${{ github.event_name == 'push' || inputs.push == true }}
         run: |
-          ARGS=(
-            --target "${TARGET}"
-            --registry "${REGISTRY}"
-            --tag "${TAG}"
-          )
-          if [[ "${TARGET}" != "base" ]]; then
-            ARGS+=(--base-image "${BASE_IMAGE}")
-          fi
-          if [[ -n "${EXTRA_BUILD_ARG}" ]]; then
-            ARGS+=(--build-arg "${EXTRA_BUILD_ARG}")
-          fi
+          REGISTRY="ghcr.io/$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]')"
+          TAG="${INPUT_TAG:-${REF_NAME}}"
+          PUSH_FLAG=""
           if [[ "${DO_PUSH}" == "true" ]]; then
-            ARGS+=(--push)
+            PUSH_FLAG="--push"
           fi
-          bash scripts/build_and_push.sh "${ARGS[@]}"
+          bash scripts/build_and_push.sh \
+            --target "${TARGET}" \
+            --registry "${REGISTRY}" \
+            --tag "${TAG}" \
+            --vllm-version "${VLLM_VERSION}" \
+            --vllm-omni-spec "${VLLM_OMNI_PIP_SPEC}" \
+            ${PUSH_FLAG}

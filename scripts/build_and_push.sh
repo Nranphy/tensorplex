@@ -1,83 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unified image build & optional push script for Tensorplex.
+# Unified Docker Buildx Bake build & optional push script for Tensorplex.
+# The shared `base` layer is resolved in-graph via docker-bake.hcl and never pushed separately.
+#
 # Usage:
-#   bash scripts/build_and_push.sh --target base|vllm|vllm-omni \
-#     --registry ghcr.io/your-org/tensorplex --tag v0.1.0 \
-#     [--base-image IMAGE] [--build-arg KEY=VAL] [--push]
+#   bash scripts/build_and_push.sh [--target default|vllm|vllm-omni] \
+#     --registry ghcr.io/your-org/tensorplex --tag v0.1.0 [--push]
 
-TARGET=""
+TARGET="default"
 REGISTRY="ghcr.io/your-org/tensorplex"
 TAG="v0.1.0"
-BASE_IMAGE=""
-PUSH=false
 PLATFORM="linux/amd64"
-EXTRA_BUILD_ARGS=()
+VLLM_VERSION="${VLLM_VERSION:-0.6.6.post1}"
+VLLM_OMNI_PIP_SPEC="${VLLM_OMNI_PIP_SPEC:-vllm-omni}"
+PUSH=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="$2"; shift 2 ;;
     --registry) REGISTRY="$2"; shift 2 ;;
     --tag) TAG="$2"; shift 2 ;;
-    --base-image) BASE_IMAGE="$2"; shift 2 ;;
     --platform) PLATFORM="$2"; shift 2 ;;
-    --build-arg) EXTRA_BUILD_ARGS+=(--build-arg "$2"); shift 2 ;;
+    --vllm-version) VLLM_VERSION="$2"; shift 2 ;;
+    --vllm-omni-spec) VLLM_OMNI_PIP_SPEC="$2"; shift 2 ;;
     --push) PUSH=true; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
-if [[ -z "${TARGET}" ]]; then
-  echo "ERROR: --target is required (base | vllm | vllm-omni)" >&2
-  exit 1
-fi
-
-# Docker/GHCR requires lowercase repository names.
-REGISTRY="$(printf '%s' "${REGISTRY}" | tr '[:upper:]' '[:lower:]')"
-
 case "${TARGET}" in
-  base)
-    DOCKERFILE="base/Dockerfile"
-    IMAGE="${REGISTRY}-base:${TAG}"
-    ;;
-  vllm)
-    DOCKERFILE="engines/vllm/Dockerfile"
-    IMAGE="${REGISTRY}-vllm:${TAG}"
-    ;;
-  vllm-omni)
-    DOCKERFILE="engines/vllm_omni/Dockerfile"
-    IMAGE="${REGISTRY}-vllm-omni:${TAG}"
-    ;;
+  default|vllm|vllm-omni) ;;
   *)
-    echo "ERROR: Unsupported target '${TARGET}'" >&2
+    echo "ERROR: Unsupported target '${TARGET}' (expected: default | vllm | vllm-omni)" >&2
     exit 1
     ;;
 esac
 
-if [[ -z "${BASE_IMAGE}" ]]; then
-  BASE_IMAGE="${REGISTRY}-base:${TAG}"
-fi
-
-BUILD_ARGS=()
-if [[ "${TARGET}" != "base" ]]; then
-  BUILD_ARGS+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
-fi
-
-if [[ ${#EXTRA_BUILD_ARGS[@]} -gt 0 ]]; then
-  BUILD_ARGS+=("${EXTRA_BUILD_ARGS[@]}")
-fi
+# Docker/GHCR requires lowercase repository names.
+REGISTRY="$(printf '%s' "${REGISTRY}" | tr '[:upper:]' '[:lower:]')"
 
 OUTPUT_FLAG=(--load)
 if [[ "${PUSH}" == "true" ]]; then
   OUTPUT_FLAG=(--push)
 fi
 
-echo "[build] Target=${TARGET} Image=${IMAGE} Base=${BASE_IMAGE} Platform=${PLATFORM} Push=${PUSH}"
-docker buildx build \
-  --platform "${PLATFORM}" \
-  -f "${DOCKERFILE}" \
-  "${BUILD_ARGS[@]}" \
-  -t "${IMAGE}" \
+echo "[bake] Target=${TARGET} Registry=${REGISTRY} Tag=${TAG} Platform=${PLATFORM} Push=${PUSH}"
+REGISTRY="${REGISTRY}" \
+TAG="${TAG}" \
+PLATFORM="${PLATFORM}" \
+VLLM_VERSION="${VLLM_VERSION}" \
+VLLM_OMNI_PIP_SPEC="${VLLM_OMNI_PIP_SPEC}" \
+docker buildx bake \
+  -f docker-bake.hcl \
   "${OUTPUT_FLAG[@]}" \
-  .
+  "${TARGET}"
