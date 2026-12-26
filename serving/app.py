@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -59,18 +60,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.runner = runner
         app.state.jobs = jobs
         app.state.ready = False
+        app.state.startup_error = None
 
         run_preflight(cfg)
         artifacts.ensure_dir()
         artifacts.cleanup_expired()
         artifacts.start_cleanup_loop()
-        runner.set_model_path(ensure_model(cfg))
-        await runner.start()
-        app.state.ready = True
+
+        async def _bootstrap_engine() -> None:
+            try:
+                resolved = await asyncio.to_thread(ensure_model, cfg)
+                runner.set_model_path(resolved)
+                await runner.start()
+                app.state.ready = True
+                log_ops(
+                    logger,
+                    logging.INFO,
+                    "Inference engine ready",
+                    engine=cfg.engine_type,
+                    host=cfg.host,
+                    port=cfg.port,
+                )
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                app.state.startup_error = str(exc)
+                log_ops(
+                    logger,
+                    logging.CRITICAL,
+                    "Engine bootstrap failed",
+                    engine=cfg.engine_type,
+                    error=str(exc)[:300],
+                )
+
+        bootstrap_task = asyncio.create_task(_bootstrap_engine())
         log_ops(
             logger,
             logging.INFO,
-            "Inference server ready",
+            "HTTP server listening while inference engine initializes",
             engine=cfg.engine_type,
             host=cfg.host,
             port=cfg.port,
@@ -80,6 +107,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             app.state.ready = False
             log_ops(logger, logging.INFO, "Graceful shutdown initiated", engine=cfg.engine_type)
+            if not bootstrap_task.done():
+                bootstrap_task.cancel()
+                try:
+                    await bootstrap_task
+                except asyncio.CancelledError:
+                    pass
             await artifacts.stop_cleanup_loop()
             await jobs.drain(cfg.shutdown_grace_seconds)
             await runner.shutdown(grace_seconds=cfg.shutdown_grace_seconds)
@@ -133,8 +166,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health() -> dict[str, Any]:
         gpu_count, _, total_vram_gb, free_vram_gb = query_gpu_info()
         engine_health = await runner.health()
+        startup_error = getattr(app.state, "startup_error", None)
+        status = (
+            "error"
+            if startup_error
+            else ("ok" if engine_health.get("ready") else "starting")
+        )
         return {
-            "status": "ok" if engine_health.get("ready") else "starting",
+            "status": status,
+            "startup_error": startup_error,
             "engine": cfg.engine_type,
             "model_id": cfg.model_id,
             "payload_encryption_enabled": cfg.payload_encryption_enabled,

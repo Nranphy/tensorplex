@@ -9,8 +9,11 @@ FROM ${BASE_IMAGE}
 
 USER root
 
+# vllm owns the `vllm serve ... --omni` CLI entrypoint and delegates to vllm-omni.
+ARG VLLM_OMNI_VLLM_SPEC="vllm"
 ARG VLLM_OMNI_PIP_SPEC="vllm-omni"
-RUN uv pip install "${VLLM_OMNI_PIP_SPEC}"
+RUN uv pip install "${VLLM_OMNI_VLLM_SPEC}" "${VLLM_OMNI_PIP_SPEC}" \
+    && test -x /opt/venv/bin/vllm
 
 # Copy fast-changing app code & built WebUI AFTER heavy dependencies
 COPY --chown=tensorplex:tensorplex serving /app/serving

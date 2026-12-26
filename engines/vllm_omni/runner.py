@@ -6,7 +6,9 @@ import asyncio
 import logging
 import os
 import shlex
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -26,10 +28,16 @@ class VLLMOmniRunner(EngineRunner):
 
     name = "vllm-omni"
 
+    def _resolve_vllm_bin(self) -> str:
+        venv_bin = Path(sys.executable).with_name("vllm")
+        if venv_bin.is_file():
+            return str(venv_bin)
+        return shutil.which("vllm") or "vllm"
+
     def _build_command(self) -> list[str]:
         s = self.settings
         cmd = [
-            "vllm",
+            self._resolve_vllm_bin(),
             "serve",
             self.model_path,
             "--omni",
