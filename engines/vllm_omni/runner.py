@@ -6,11 +6,14 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +27,53 @@ from serving.core.logging import log_ops
 logger = logging.getLogger(__name__)
 
 _VIDEO_ENDPOINTS = frozenset({"/v1/videos", "/v1/videos/sync"})
+_UNLIMITED_UPSTREAM_TIMEOUT_SECONDS = 86400
+_TQDM_PROGRESS_RE = re.compile(
+    r"(?P<pct>\d{1,3})%\|[^|]*\|\s*(?P<step>\d+)/(?P<total>\d+)\s*\[(?P<elapsed>[^<\]]+)<(?P<eta>[^,\]]+)"
+)
+_IGNORE_TQDM_PREFIXES = ("loading shards", "loading weights", "fetching")
+
+
+def parse_tqdm_progress(segment: str) -> dict[str, Any] | None:
+    """Safely parse a tqdm progress segment; never raises on malformed input."""
+    try:
+        if not segment or "%" not in segment or "|" not in segment:
+            return None
+        lowered = segment.lower()
+        if any(p in lowered for p in _IGNORE_TQDM_PREFIXES):
+            return None
+        match = _TQDM_PROGRESS_RE.search(segment)
+        if not match:
+            return None
+        pct = max(0, min(100, int(match.group("pct"))))
+        step = int(match.group("step"))
+        total = int(match.group("total"))
+        if total <= 0 or step < 0 or step > total:
+            return None
+        eta = match.group("eta").strip()
+        elapsed = match.group("elapsed").strip()
+        return {
+            "stage": "denoising",
+            "percent": pct,
+            "step": step,
+            "total_steps": total,
+            "elapsed": elapsed,
+            "eta": None if eta == "?" else eta,
+        }
+    except Exception:
+        return None
+
+
+def _safe_emit_progress(
+    on_progress: Callable[[dict[str, Any]], None] | None,
+    data: dict[str, Any],
+) -> None:
+    if on_progress is None:
+        return
+    try:
+        on_progress(data)
+    except Exception:
+        pass
 _IMAGE_FIELD_EXT = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -84,6 +134,61 @@ class VLLMOmniRunner(EngineRunner):
 
     name = "vllm-omni"
 
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self._progress_lock = threading.Lock()
+        self._progress_seq = 0
+        self._active_progress_callbacks: dict[int, Callable[[dict[str, Any]], None]] = {}
+        self._stderr_thread: threading.Thread | None = None
+
+    def _emit_stderr_progress(self, progress: dict[str, Any]) -> None:
+        try:
+            with self._progress_lock:
+                if len(self._active_progress_callbacks) != 1:
+                    return
+                cb = next(iter(self._active_progress_callbacks.values()))
+            _safe_emit_progress(cb, progress)
+        except Exception:
+            pass
+
+    def _drain_stderr(self, stream: Any) -> None:
+        """Forward child stderr verbatim while safely extracting tqdm progress."""
+        buf = ""
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                try:
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.buffer.flush()
+                except Exception:
+                    try:
+                        sys.stderr.write(chunk.decode("utf-8", errors="replace"))
+                        sys.stderr.flush()
+                    except Exception:
+                        pass
+                try:
+                    text = chunk.decode("utf-8", errors="replace")
+                    buf += text
+                    if len(buf) > 16384:
+                        buf = buf[-8192:]
+                    parts = re.split(r"[\r\n]+", buf)
+                    buf = parts.pop() if parts else ""
+                    for seg in parts:
+                        parsed = parse_tqdm_progress(seg)
+                        if parsed is not None:
+                            self._emit_stderr_progress(parsed)
+                except Exception:
+                    buf = ""
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
     def _resolve_vllm_bin(self) -> str:
         venv_bin = Path(sys.executable).with_name("vllm")
         if venv_bin.is_file():
@@ -112,12 +217,30 @@ class VLLMOmniRunner(EngineRunner):
             cmd.extend(["--quantization", s.quantization.strip()])
         if s.trust_remote_code:
             cmd.append("--trust-remote-code")
-        if s.extra_engine_args.strip():
-            cmd.extend(shlex.split(s.extra_engine_args))
+        extra_args = shlex.split(s.extra_engine_args) if s.extra_engine_args.strip() else []
+        upstream_init_timeout = (
+            s.engine_startup_timeout_seconds
+            if s.engine_startup_timeout_seconds > 0
+            else _UNLIMITED_UPSTREAM_TIMEOUT_SECONDS
+        )
+        for flag in ("--init-timeout", "--stage-init-timeout"):
+            if not any(a == flag or a.startswith(f"{flag}=") for a in extra_args):
+                cmd.extend([flag, str(upstream_init_timeout)])
+        if extra_args:
+            cmd.extend(extra_args)
         return cmd
 
     async def start(self) -> None:
         cmd = self._build_command()
+        env = self.build_subprocess_env()
+        upstream_req_timeout = (
+            self.settings.request_timeout_seconds
+            if self.settings.request_timeout_seconds > 0
+            else _UNLIMITED_UPSTREAM_TIMEOUT_SECONDS
+        )
+        env.setdefault("VLLM_OMNI_DLO_DP_WAVE_TIMEOUT", str(upstream_req_timeout))
+        env.setdefault("VLLM_OMNI_VIDEO_SYNC_TIMEOUT", str(upstream_req_timeout))
+        env.setdefault("PYTHONUNBUFFERED", "1")
         log_ops(
             logger,
             logging.INFO,
@@ -126,7 +249,15 @@ class VLLMOmniRunner(EngineRunner):
             model_id=self.settings.model_id,
             stage_config=bool(self.settings.omni_stage_config_path.strip()),
         )
-        self.process = subprocess.Popen(cmd, env=self.build_subprocess_env(), text=True)
+        self.process = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE)
+        if self.process.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr,
+                args=(self.process.stderr,),
+                daemon=True,
+                name="vllm-omni-stderr-reader",
+            )
+            self._stderr_thread.start()
         await self.wait_until_http_ready("/health")
 
     async def health(self) -> dict[str, Any]:
@@ -163,20 +294,33 @@ class VLLMOmniRunner(EngineRunner):
         timeout_seconds: int,
         *,
         return_base64: bool,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Poll vLLM-Omni GET /v1/videos/{id} until completed, then download /content."""
-        deadline = time.monotonic() + timeout_seconds
+        deadline = (time.monotonic() + timeout_seconds) if timeout_seconds > 0 else None
+        content_timeout = float(timeout_seconds) if timeout_seconds > 0 else None
         status_url = f"{self.settings.engine_base_url}/v1/videos/{video_id}"
         content_url = f"{status_url}/content"
 
-        while time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline:
             poll_resp = await client.get(status_url, timeout=30.0)
             self.raise_for_engine_http_error(poll_resp)
             info = poll_resp.json()
             status = str(info.get("status", "")).lower()
 
+            try:
+                raw_prog = info.get("progress")
+                if isinstance(raw_prog, (int, float)) and 0 < raw_prog <= 100:
+                    _safe_emit_progress(
+                        on_progress,
+                        {"stage": status or "running", "percent": int(round(raw_prog))},
+                    )
+            except Exception:
+                pass
+
             if status in ("completed", "succeeded"):
-                content_resp = await client.get(content_url, timeout=float(timeout_seconds))
+                _safe_emit_progress(on_progress, {"stage": "saving", "percent": 99})
+                content_resp = await client.get(content_url, timeout=content_timeout)
                 self.raise_for_engine_http_error(content_resp)
                 ctype = content_resp.headers.get("content-type", "video/mp4")
                 return await self._save_binary_output(
@@ -206,6 +350,7 @@ class VLLMOmniRunner(EngineRunner):
         task_type: str,
         payload: dict[str, Any],
         timeout_seconds: int,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         self.assert_running()
 
@@ -219,8 +364,16 @@ class VLLMOmniRunner(EngineRunner):
         url = f"{self.settings.engine_base_url}{endpoint}"
         is_video_multipart = endpoint in _VIDEO_ENDPOINTS
 
+        httpx_timeout = float(timeout_seconds) if timeout_seconds > 0 else None
+        cb_token: int | None = None
+        if on_progress is not None:
+            with self._progress_lock:
+                self._progress_seq += 1
+                cb_token = self._progress_seq
+                self._active_progress_callbacks[cb_token] = on_progress
+
         try:
-            async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
+            async with httpx.AsyncClient(timeout=httpx_timeout) as client:
                 if is_video_multipart:
                     form_data, form_files = build_video_multipart(body)
                     resp = await client.post(url, data=form_data, files=form_files or None)
@@ -245,6 +398,7 @@ class VLLMOmniRunner(EngineRunner):
                             str(parsed["id"]),
                             timeout_seconds,
                             return_base64=return_base64,
+                            on_progress=on_progress,
                         )
                     return parsed
 
@@ -259,6 +413,10 @@ class VLLMOmniRunner(EngineRunner):
             raise ServingError(ErrorCode.TIMEOUT, "vLLM-Omni request timed out.", retryable=True) from exc
         except httpx.HTTPError as exc:
             raise ServingError(ErrorCode.ENGINE_CRASH, "Failed to reach local vLLM-Omni server.", retryable=True) from exc
+        finally:
+            if cb_token is not None:
+                with self._progress_lock:
+                    self._active_progress_callbacks.pop(cb_token, None)
 
     async def shutdown(self, grace_seconds: int = 30) -> None:
         self.terminate_subprocess(grace_seconds=grace_seconds)

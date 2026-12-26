@@ -1,11 +1,11 @@
 /**
  * In-memory API request/response inspector for E2E encrypted debugging.
  * Stores plaintext request, wire ciphertext, wire response, and decrypted response
- * strictly in JS memory (max 30 entries) so developers can inspect traffic when
+ * strictly in JS memory (max 1000 entries) so developers can inspect traffic when
  * browser DevTools Network only shows AES-256-GCM ciphertext.
  */
 
-const MAX_ENTRIES = 30;
+const MAX_ENTRIES = 1000;
 let entries = [];
 let nextId = 1;
 const listeners = new Set();

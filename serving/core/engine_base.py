@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -54,6 +55,7 @@ class EngineRunner(ABC):
         task_type: str,
         payload: dict[str, Any],
         timeout_seconds: int,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Execute a single inference call against the local engine."""
 
@@ -75,11 +77,12 @@ class EngineRunner(ABC):
             raise ServingError(ErrorCode.ENGINE_CRASH, f"{self.name} engine process is not running.")
 
     async def wait_until_http_ready(self, health_path: str = "/health") -> None:
-        """Poll local engine HTTP health endpoint until 200 OK or startup timeout."""
-        deadline = time.monotonic() + self.settings.engine_startup_timeout_seconds
+        """Poll local engine HTTP health endpoint until 200 OK or startup timeout (0 = unlimited)."""
+        startup_timeout = self.settings.engine_startup_timeout_seconds
+        deadline = (time.monotonic() + startup_timeout) if startup_timeout > 0 else None
         url = f"{self.settings.engine_base_url}{health_path}"
         async with httpx.AsyncClient(timeout=5.0) as client:
-            while time.monotonic() < deadline:
+            while deadline is None or time.monotonic() < deadline:
                 if self.process is not None and self.process.poll() is not None:
                     raise ServingError(
                         ErrorCode.ENGINE_CRASH,
@@ -97,7 +100,7 @@ class EngineRunner(ABC):
         self.terminate_subprocess(grace_seconds=10)
         raise ServingError(
             ErrorCode.TIMEOUT,
-            f"{self.name} failed to become ready within {self.settings.engine_startup_timeout_seconds}s.",
+            f"{self.name} failed to become ready within {startup_timeout}s.",
         )
 
     async def probe_http_health(self, health_path: str = "/health") -> dict[str, Any]:

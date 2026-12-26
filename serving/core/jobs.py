@@ -85,7 +85,7 @@ class JobManager:
             engine=self.settings.engine_type,
         )
         self._jobs[jid] = record
-        timeout = timeout_seconds or self.settings.request_timeout_seconds
+        timeout = self.settings.request_timeout_seconds if timeout_seconds is None else timeout_seconds
         task = asyncio.create_task(self._run_job(jid, task_type, payload, timeout))
         self._tasks[jid] = task
         log_ops(
@@ -114,16 +114,29 @@ class JobManager:
                 record.status = JobStatus.RUNNING
                 record.started_at = utc_now_iso()
                 record.updated_at = record.started_at
+                record.progress = {"stage": "running"}
 
-                output = await asyncio.wait_for(
-                    self.runner.infer(
-                        task_type=task_type,
-                        payload=payload,
-                        timeout_seconds=timeout_seconds,
-                    ),
-                    timeout=timeout_seconds,
+                def _on_progress(progress: dict[str, Any]) -> None:
+                    try:
+                        if isinstance(progress, dict):
+                            record.progress = dict(progress)
+                            record.updated_at = utc_now_iso()
+                    except Exception:
+                        pass
+
+                coro = self.runner.infer(
+                    task_type=task_type,
+                    payload=payload,
+                    timeout_seconds=timeout_seconds,
+                    on_progress=_on_progress,
+                )
+                output = (
+                    await asyncio.wait_for(coro, timeout=timeout_seconds)
+                    if timeout_seconds > 0
+                    else await coro
                 )
                 record.output = output
+                record.progress = {"stage": "completed", "percent": 100}
                 record.status = JobStatus.SUCCEEDED
         except asyncio.CancelledError:
             record.status = JobStatus.CANCELLED
@@ -194,18 +207,16 @@ class JobManager:
                 "Server is shutting down.",
                 retryable=True,
             )
-        timeout = timeout_seconds or self.settings.request_timeout_seconds
+        timeout = self.settings.request_timeout_seconds if timeout_seconds is None else timeout_seconds
         start = time.monotonic()
         try:
             async with self._semaphore:
-                output = await asyncio.wait_for(
-                    self.runner.infer(
-                        task_type=task_type,
-                        payload=payload,
-                        timeout_seconds=timeout,
-                    ),
-                    timeout=timeout,
+                coro = self.runner.infer(
+                    task_type=task_type,
+                    payload=payload,
+                    timeout_seconds=timeout,
                 )
+                output = await asyncio.wait_for(coro, timeout=timeout) if timeout > 0 else await coro
         except BaseException as exc:
             raise classify_engine_error(exc) from exc
         latency_ms = round((time.monotonic() - start) * 1000.0, 2)

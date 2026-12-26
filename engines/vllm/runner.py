@@ -6,6 +6,7 @@ import logging
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +83,9 @@ class VLLMRunner(EngineRunner):
         task_type: str,
         payload: dict[str, Any],
         timeout_seconds: int,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
+        _ = on_progress
         self.assert_running()
         endpoint = "/v1/completions" if task_type == "completion" else "/v1/chat/completions"
 
@@ -90,8 +93,9 @@ class VLLMRunner(EngineRunner):
         body.setdefault("model", self.settings.model_id)
 
         url = f"{self.settings.engine_base_url}{endpoint}"
+        httpx_timeout = float(timeout_seconds) if timeout_seconds > 0 else None
         try:
-            async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
+            async with httpx.AsyncClient(timeout=httpx_timeout) as client:
                 resp = await client.post(url, json=body)
         except httpx.TimeoutException as exc:
             raise ServingError(ErrorCode.TIMEOUT, "vLLM request timed out.", retryable=True) from exc

@@ -38,7 +38,7 @@ class InferenceRequest(BaseModel):
     task_id: str = Field(default_factory=lambda: uuid4().hex)
     task_type: Literal["chat", "completion", "omni", "generic"] = "generic"
     payload: dict[str, Any] = Field(default_factory=dict)
-    timeout_seconds: int | None = Field(default=None, ge=1, le=7200)
+    timeout_seconds: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -66,7 +66,7 @@ class JobCreateRequest(BaseModel):
 
     task_type: Literal["chat", "completion", "omni", "generic"] = "generic"
     payload: dict[str, Any] = Field(default_factory=dict)
-    timeout_seconds: int | None = Field(default=None, ge=1, le=7200)
+    timeout_seconds: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -82,5 +82,6 @@ class JobRecord(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     latency_ms: float | None = None
+    progress: dict[str, Any] | None = None
     output: dict[str, Any] | None = None
     error: InferenceErrorBody | None = None

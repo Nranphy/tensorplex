@@ -27,14 +27,14 @@ class Settings(BaseSettings):
     # Serve built-in static web UI at /ui (and redirect / -> /ui/)
     enable_web_ui: bool = True
     max_concurrency: int = Field(default=8, ge=1, le=1024)
-    request_timeout_seconds: int = Field(default=300, ge=5, le=7200)
+    request_timeout_seconds: int = Field(default=0, ge=0)
     shutdown_grace_seconds: int = Field(default=30, ge=1, le=300)
 
     # Engine
     engine_type: Literal["vllm", "vllm-omni"] = "vllm"
     engine_host: str = "127.0.0.1"
     engine_port: int = Field(default=8001, ge=1, le=65535)
-    engine_startup_timeout_seconds: int = Field(default=600, ge=10, le=3600)
+    engine_startup_timeout_seconds: int = Field(default=0, ge=0)
     engine_health_interval_seconds: float = Field(default=2.0, ge=0.5, le=30.0)
 
     # Model

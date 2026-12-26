@@ -10,12 +10,49 @@ import {
 import ImageDropzone from "./ImageDropzone.jsx";
 
 const MODES = [
-  { key: "video", label: "视频", taskType: "omni", endpoint: "/v1/videos", timeout: 900, asyncJob: true },
-  { key: "image", label: "图片", taskType: "omni", endpoint: "/v1/images/generations", timeout: 300, asyncJob: true },
-  { key: "audio", label: "音频", taskType: "omni", endpoint: "/v1/audio/speech", timeout: 300, asyncJob: true },
-  { key: "chat", label: "对话", taskType: "chat", endpoint: "/v1/chat/completions", timeout: 120, asyncJob: false },
-  { key: "completion", label: "补全", taskType: "completion", endpoint: "/v1/completions", timeout: 120, asyncJob: false },
+  { key: "video", label: "视频", taskType: "omni", endpoint: "/v1/videos", timeout: 0, asyncJob: true },
+  { key: "image", label: "图片", taskType: "omni", endpoint: "/v1/images/generations", timeout: 0, asyncJob: true },
+  { key: "audio", label: "音频", taskType: "omni", endpoint: "/v1/audio/speech", timeout: 0, asyncJob: true },
+  { key: "chat", label: "对话", taskType: "chat", endpoint: "/v1/chat/completions", timeout: 0, asyncJob: false },
+  { key: "completion", label: "补全", taskType: "completion", endpoint: "/v1/completions", timeout: 0, asyncJob: false },
 ];
+
+const STAGE_LABELS = {
+  queued: "排队中",
+  running: "处理中",
+  denoising: "去噪生成中",
+  saving: "保存产物中",
+  completed: "已完成",
+};
+
+function requestNotificationPermission() {
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  } catch {
+    // ignore browser restriction
+  }
+}
+
+function sendBrowserNotification(title, body, tag) {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+      return;
+    }
+    const n = new Notification(title, { body, tag: tag || "tensorplex-job" });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // ignore
+      }
+      n.close();
+    };
+  } catch {
+    // ignore browser restriction
+  }
+}
 
 export default function StudioView({ config, health, onOpenSettings, onToast }) {
   const backendEngine = health?.engine || "vllm-omni";
@@ -48,7 +85,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
 
   const [endpoint, setEndpoint] = useState(currentMode.endpoint);
   const [timeoutSec, setTimeoutSec] = useState(
-    health?.request_timeout_seconds || currentMode.timeout
+    health?.request_timeout_seconds ?? currentMode.timeout
   );
 
   // Shared / Video / Image fields
@@ -80,6 +117,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
   const [jobStatus, setJobStatus] = useState("idle");
   const [statusText, setStatusText] = useState("空闲");
   const [metaText, setMetaText] = useState("");
+  const [progress, setProgress] = useState(null);
   const [rawRecord, setRawRecord] = useState(null);
   const [textOutput, setTextOutput] = useState("");
   const [preview, setPreview] = useState(null); // { url, contentType, artifact }
@@ -273,21 +311,45 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
           headers: config.e2eEnabled ? { "X-Encrypt-Response": "true" } : {},
         });
         setRawRecord(record);
-        setMetaText(`${record.job_id} · ${record.status} · ${elapsed}s`);
+        const prog = record?.progress && typeof record.progress === "object" ? record.progress : null;
+        setProgress(prog);
+
+        const pctNum = typeof prog?.percent === "number" ? Math.max(0, Math.min(100, prog.percent)) : null;
+        const stepPart =
+          typeof prog?.step === "number" && typeof prog?.total_steps === "number"
+            ? ` · ${prog.step}/${prog.total_steps}`
+            : "";
+        const etaPart = prog?.eta ? ` · 剩余 ${prog.eta}` : "";
+        setMetaText(`${record.job_id} · ${record.status} · ${elapsed}s${stepPart}${etaPart}`);
 
         if (record.status === "queued" || record.status === "running") {
           setJobStatus(record.status);
-          setStatusText(record.status === "running" ? `生成中 ${elapsed}s` : `排队中 ${elapsed}s`);
+          if (pctNum !== null) {
+            setStatusText(`生成中 ${pctNum}%`);
+          } else {
+            setStatusText(record.status === "running" ? `生成中 ${elapsed}s` : `排队中 ${elapsed}s`);
+          }
           return;
         }
 
         stopPolling();
         setJobStatus(record.status);
         if (record.status === "succeeded") {
+          setProgress({ stage: "completed", percent: 100 });
           setStatusText("完成");
+          sendBrowserNotification(
+            "Tensorplex 任务完成",
+            `${currentMode.label}生成已完成（耗时 ${elapsed}s）`,
+            record.job_id
+          );
+          onToast(`${currentMode.label}生成完成`);
           await renderCompleted(record, false);
         } else {
           setStatusText(record.status === "cancelled" ? "已取消" : "失败");
+          const errMsg = record?.error?.message || "任务执行失败";
+          if (record.status !== "cancelled") {
+            sendBrowserNotification("Tensorplex 任务失败", errMsg, record.job_id);
+          }
           if (record?.error?.message) onToast(record.error.message);
         }
       } catch (err) {
@@ -295,6 +357,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
         setJobStatus("failed");
         setStatusText("轮询异常");
         setMetaText(err.message);
+        sendBrowserNotification("Tensorplex 任务异常", err.message, id);
       }
     };
 
@@ -323,11 +386,15 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
     }
 
     const payload = buildPayload(extra);
-    const timeoutVal = Number(timeoutSec) || currentMode.timeout;
+    const parsedTimeout = Number(timeoutSec);
+    const timeoutVal = Number.isFinite(parsedTimeout) && parsedTimeout >= 0 ? parsedTimeout : 0;
+
+    requestNotificationPermission();
 
     try {
       setSubmitting(true);
       setJobStatus("queued");
+      setProgress({ stage: "queued" });
       setStatusText(currentMode.asyncJob ? "提交中" : "推理中");
       resetOutput();
 
@@ -381,6 +448,7 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
       const elapsedMs = Date.now() - t0;
       setSubmitting(false);
       setJobStatus("succeeded");
+      setProgress({ stage: "completed", percent: 100 });
       setStatusText("完成");
       setRawRecord(resp);
       setMetaText(
@@ -388,12 +456,17 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
           resp.latency_ms ?? elapsedMs
         } ms`
       );
+      sendBrowserNotification(
+        "Tensorplex 任务完成",
+        `${currentMode.label}请求已完成（${resp.latency_ms ?? elapsedMs} ms）`
+      );
       await renderCompleted(resp, true);
     } catch (err) {
       stopPolling();
       setJobStatus("failed");
       setStatusText("失败");
       setMetaText(err.message);
+      sendBrowserNotification("Tensorplex 任务失败", err.message);
       onToast(err.message);
     }
   }
@@ -713,6 +786,33 @@ export default function StudioView({ config, health, onOpenSettings, onToast }) 
         </div>
 
         {metaText && <div className="meta-bar">{metaText}</div>}
+
+        {(jobStatus === "queued" || jobStatus === "running") && (
+          <div className="progress-card">
+            <div className="progress-head">
+              <span>
+                {STAGE_LABELS[progress?.stage] || "生成中"}
+                {typeof progress?.step === "number" && typeof progress?.total_steps === "number"
+                  ? ` · ${progress.step} / ${progress.total_steps} 步`
+                  : ""}
+              </span>
+              <span className="progress-right">
+                {typeof progress?.percent === "number" ? `${Math.round(progress.percent)}%` : ""}
+                {progress?.eta ? ` · 预计剩余 ${progress.eta}` : ""}
+              </span>
+            </div>
+            <div className="progress-track">
+              {typeof progress?.percent === "number" ? (
+                <div
+                  className="progress-fill"
+                  style={{ width: `${Math.max(0, Math.min(100, progress.percent))}%` }}
+                />
+              ) : (
+                <div className="progress-fill indeterminate" />
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="stage">
           {textOutput ? (

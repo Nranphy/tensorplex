@@ -193,6 +193,7 @@ export default function App() {
           health={health}
           onSave={handleSaveSettings}
           onRefreshHealth={() => refreshHealth()}
+          onClose={() => setShowSettings(false)}
         />
       )}
 
